@@ -1,0 +1,21 @@
+rppg:
+  warmup_sec: 10.0
+  window_sec: 10.0
+  buffer_max_sec: 20.0  # 実機比較検証後に 15.0〜20.0 の間で最終確定
+  stride_sec: 1.0
+  target_fs: 50.0
+  max_nan_ratio: 0.1
+  pause_timeout_sec: 300.0
+  pause_check_interval_sec: 5.0
+  pos_window_sec: 1.6
+  bvp_lowcut_hz: 0.75
+  bvp_highcut_hz: 2.5
+  bvp_filter_order: 2
+  bpm_ma_window_sec: 5.0
+  bpm_ma_enabled: true
+  bpm_ma_center: false
+
+cors:
+  allowed_origins:
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"

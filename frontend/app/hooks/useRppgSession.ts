@@ -1,0 +1,607 @@
+// ============================================================
+// hooks/useRppgSession.ts
+// 25fps MediaPipe 頬RGB抽出・5フレームWS送信・10sウォームアップ・pause/resume 管理 Hook
+// ============================================================
+
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FaceLandmarker } from "@mediapipe/tasks-vision";
+import { getBackendHttpUrl, getBackendWsUrl } from "../lib/backendUrls";
+import { extractRppgRegionAverages } from "../lib/rppg";
+import type {
+  BackendWarmupState,
+  ChartPoint,
+  RppgFramePayload,
+  ServerWsMessage,
+  SessionPhase,
+  WsRppgResultMessage,
+} from "../types";
+
+const TARGET_FPS = 25;
+const FRAME_INTERVAL_MS = 1000 / TARGET_FPS; // 40ms
+const MICRO_BATCH_SIZE = 5; // 5フレーム / 0.2s ごとに送信
+const DEFAULT_WARMUP_SEC = 10.0;
+const PAUSE_TIMEOUT_SEC = 300; // 5分間無再開で自動切断
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const CHART_HISTORY_MAX_POINTS = 120; // 直近120秒（1秒ストライド=120点）
+
+export interface UseRppgSessionOptions {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  faceLandmarkerRef: React.RefObject<FaceLandmarker | null>;
+  isModelReady: boolean;
+  startCamera: (onReady?: () => void) => Promise<boolean>;
+  stopCamera: () => void;
+}
+
+export interface UseRppgSessionResult {
+  phase: SessionPhase;
+  isCameraPaused: boolean;
+  pauseRemainingSec: number;
+  isFaceDetected: boolean;
+  warmupElapsedSec: number;
+  warmupRequiredSec: number;
+  backendWarmupState: BackendWarmupState;
+  latestResult: WsRppgResultMessage | null;
+  chartHistory: ChartPoint[];
+  serverWarning: string | null;
+  errorMessage: string | null;
+  sessionId: string | null;
+  totalPausedMs: number;
+  warmupBackend: () => Promise<void>;
+  startSession: () => Promise<void>;
+  pauseSession: () => void;
+  resumeSession: () => Promise<void>;
+}
+
+export function useRppgSession({
+  videoRef,
+  canvasRef,
+  faceLandmarkerRef,
+  isModelReady,
+  startCamera,
+  stopCamera,
+}: UseRppgSessionOptions): UseRppgSessionResult {
+  const [phase, setPhase] = useState<SessionPhase>("idle");
+  const [isCameraPaused, setIsCameraPaused] = useState(false);
+  const [pauseRemainingSec, setPauseRemainingSec] = useState(PAUSE_TIMEOUT_SEC);
+  const [isFaceDetected, setIsFaceDetected] = useState(true);
+  const [warmupElapsedSec, setWarmupElapsedSec] = useState(0);
+  const [warmupRequiredSec, setWarmupRequiredSec] = useState(DEFAULT_WARMUP_SEC);
+  const [backendWarmupState, setBackendWarmupState] =
+    useState<BackendWarmupState>("idle");
+  const [latestResult, setLatestResult] = useState<WsRppgResultMessage | null>(
+    null
+  );
+  const [chartHistory, setChartHistory] = useState<ChartPoint[]>([]);
+  const [serverWarning, setServerWarning] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [totalPausedMs, setTotalPausedMs] = useState(0);
+
+  // Mutable refs for 25fps rAF loop & WebSocket lifecycle
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsEpochRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+  const phaseRef = useRef<SessionPhase>("idle");
+  const isPausedRef = useRef(false);
+  const intentionalCloseRef = useRef(false);
+  const hasMeasuredRef = useRef(false);
+  const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pauseCountdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(
+    null
+  );
+
+  // Sampling & MediaPipe loop timing
+  const lastSampleTimeRef = useRef(0);
+  const lastVideoTimeRef = useRef(-1);
+  const lastDetectMsRef = useRef(-1);
+  const sessionStartPerfMsRef = useRef<number | null>(null);
+  const isFaceDetectedRef = useRef(true);
+
+  // Micro-batch frame buffer (5 frames / 0.2s)
+  const frameBatchRef = useRef<RppgFramePayload[]>([]);
+
+  const updatePhase = useCallback((next: SessionPhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const clearTimers = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (heartbeatTimerRef.current !== null) {
+      clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
+    }
+    if (pauseCountdownTimerRef.current !== null) {
+      clearInterval(pauseCountdownTimerRef.current);
+      pauseCountdownTimerRef.current = null;
+    }
+  }, []);
+
+  const flushBatch = useCallback(() => {
+    const ws = wsRef.current;
+    if (
+      !ws ||
+      ws.readyState !== WebSocket.OPEN ||
+      frameBatchRef.current.length === 0
+    ) {
+      return;
+    }
+    const batch = frameBatchRef.current.splice(0, frameBatchRef.current.length);
+    ws.send(
+      JSON.stringify({
+        type: "frames",
+        frames: batch,
+      })
+    );
+  }, []);
+
+  const warmupBackend = useCallback(async () => {
+    setBackendWarmupState("warming");
+    try {
+      const res = await fetch(`${getBackendHttpUrl()}/health`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (res.ok) {
+        setBackendWarmupState("ready");
+      } else {
+        setBackendWarmupState("error");
+      }
+    } catch {
+      setBackendWarmupState("error");
+    }
+  }, []);
+
+  const captureLoopRef = useRef<((timestamp: number) => void) | null>(null);
+
+  const captureStep = useCallback(
+    (timestamp: number) => {
+      if (isPausedRef.current || phaseRef.current === "idle") {
+        return;
+      }
+      if (captureLoopRef.current) {
+        rafRef.current = requestAnimationFrame(captureLoopRef.current);
+      }
+
+      if (timestamp - lastSampleTimeRef.current < FRAME_INTERVAL_MS) {
+        return;
+      }
+      const prevSampleTs = lastSampleTimeRef.current;
+      lastSampleTimeRef.current = timestamp;
+
+      const video = videoRef.current;
+      const canvas = canvasRef.current;
+      const landmarker = faceLandmarkerRef.current;
+      if (!video || !canvas || !landmarker) return;
+      if (
+        video.readyState < 2 ||
+        video.videoWidth === 0 ||
+        video.videoHeight === 0 ||
+        video.currentTime === lastVideoTimeRef.current
+      ) {
+        return;
+      }
+
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+
+      if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth;
+      if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
+
+      lastVideoTimeRef.current = video.currentTime;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const detectMs = Math.floor(performance.now());
+      if (detectMs <= lastDetectMsRef.current) return;
+      lastDetectMsRef.current = detectMs;
+
+      try {
+        const result = landmarker.detectForVideo(video, detectMs);
+        const hasFace = Boolean(result.faceLandmarks?.length);
+
+        if (hasFace !== isFaceDetectedRef.current) {
+          isFaceDetectedRef.current = hasFace;
+          setIsFaceDetected(hasFace);
+        }
+
+        const lm = hasFace ? result.faceLandmarks[0] : null;
+
+        if (
+          phaseRef.current === "warmup" ||
+          phaseRef.current === "measuring"
+        ) {
+          const nowPerf = performance.now();
+          if (sessionStartPerfMsRef.current === null) {
+            sessionStartPerfMsRef.current = nowPerf;
+          }
+          const relTimeSec = Number(
+            ((nowPerf - sessionStartPerfMsRef.current) / 1000).toFixed(3)
+          );
+
+          // ランドマーク座標は送信せず、頬12点ROIの平均RGBのみ抽出して送信する
+          const rppg = lm ? extractRppgRegionAverages(ctx, lm) : null;
+
+          frameBatchRef.current.push({
+            time: relTimeSec,
+            client_epoch_ms: Date.now(),
+            client_perf_ms: Number(nowPerf.toFixed(2)),
+            face_detected: hasFace,
+            rppg,
+          });
+
+          if (
+            frameBatchRef.current.length >= MICRO_BATCH_SIZE ||
+            (prevSampleTs > 0 && timestamp - prevSampleTs > 250)
+          ) {
+            flushBatch();
+          }
+        }
+      } catch (err) {
+        console.warn("[MediaPipe] 頬RGB抽出ループエラー:", err);
+      }
+    },
+    [canvasRef, faceLandmarkerRef, flushBatch, videoRef]
+  );
+
+  useEffect(() => {
+    captureLoopRef.current = captureStep;
+  }, [captureStep]);
+
+  const startCaptureLoop = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+    }
+    lastSampleTimeRef.current = 0;
+    lastVideoTimeRef.current = -1;
+    if (captureLoopRef.current) {
+      rafRef.current = requestAnimationFrame(captureLoopRef.current);
+    }
+  }, []);
+
+  const closeActiveWebSocket = useCallback(() => {
+    wsEpochRef.current += 1;
+    intentionalCloseRef.current = true;
+    clearTimers();
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      try {
+        if (
+          ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING
+        ) {
+          ws.close(1000, "Client closed session");
+        }
+      } catch {
+        // ignore close error
+      }
+    }
+  }, [clearTimers]);
+
+  const connectWebSocket = useCallback(() => {
+    const myEpoch = ++wsEpochRef.current;
+    updatePhase("connecting");
+    setErrorMessage(null);
+
+    const url = getBackendWsUrl();
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+    let hasHandledReady = false;
+
+    ws.onopen = () => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      if (heartbeatTimerRef.current !== null) {
+        clearInterval(heartbeatTimerRef.current);
+      }
+      heartbeatTimerRef.current = setInterval(() => {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping", timestamp_ms: Date.now() }));
+        }
+      }, HEARTBEAT_INTERVAL_MS);
+    };
+
+    ws.onmessage = (evt) => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      try {
+        const msg = JSON.parse(String(evt.data)) as ServerWsMessage;
+        if (msg.type === "ready") {
+          if (hasHandledReady) {
+            return;
+          }
+          hasHandledReady = true;
+          setSessionId(msg.session_id);
+          setWarmupRequiredSec(msg.warmup_sec);
+          sessionStartPerfMsRef.current = performance.now();
+          frameBatchRef.current = [];
+          updatePhase("warmup");
+          startCaptureLoop();
+        } else if (msg.type === "status") {
+          setTotalPausedMs(msg.total_paused_ms);
+        } else if (msg.type === "warmup") {
+          setWarmupElapsedSec(msg.elapsed_sec);
+          setWarmupRequiredSec(msg.required_sec);
+          if (!isPausedRef.current && phaseRef.current !== "measuring") {
+            updatePhase("warmup");
+          }
+        } else if (msg.type === "rppg_result") {
+          setServerWarning(null);
+          setLatestResult(msg);
+          hasMeasuredRef.current = true;
+          if (!isPausedRef.current) {
+            updatePhase("measuring");
+          }
+          const point: ChartPoint = {
+            time: msg.time,
+            bpm: msg.bpm,
+            snr_db: msg.details.snr_db,
+            valid_frame_ratio: msg.details.valid_frame_ratio,
+          };
+          setChartHistory((prev) => {
+            if (prev.length > 0 && point.time <= prev[prev.length - 1].time) {
+              return prev;
+            }
+            const next = [...prev, point];
+            return next.length > CHART_HISTORY_MAX_POINTS
+              ? next.slice(next.length - CHART_HISTORY_MAX_POINTS)
+              : next;
+          });
+        } else if (msg.type === "warning") {
+          setServerWarning(msg.message);
+        } else if (msg.type === "error") {
+          setErrorMessage(`${msg.code}: ${msg.message}`);
+        }
+      } catch (err) {
+        console.warn("[WS] メッセージ解析失敗:", err);
+      }
+    };
+
+    ws.onclose = (ev) => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      if (heartbeatTimerRef.current !== null) {
+        clearInterval(heartbeatTimerRef.current);
+        heartbeatTimerRef.current = null;
+      }
+      wsRef.current = null;
+
+      if (intentionalCloseRef.current) {
+        return;
+      }
+
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+
+      if (ev.code === 4008) {
+        setServerWarning(
+          "一時停止が5分間続いたためサーバー接続を終了しました（グラフ履歴は保持されています）。"
+        );
+        updatePhase("idle");
+        return;
+      }
+
+      if (ev.code === 4003) {
+        setErrorMessage(
+          `サーバー接続が拒否されました (code=${ev.code})`
+        );
+        updatePhase("error");
+        return;
+      }
+
+      setErrorMessage(
+        "バックエンドサーバーとの接続が切断されました（グラフ履歴は保持されています）。再測定する場合は「カメラ起動・測定開始」を押してください。"
+      );
+      updatePhase("error");
+    };
+
+    ws.onerror = () => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      // 切断処理は onclose で一元実行
+    };
+  }, [clearTimers, startCaptureLoop, stopCamera, updatePhase]);
+
+  const startSession = useCallback(async () => {
+    if (!isModelReady) {
+      setErrorMessage("MediaPipe モデルの初期化完了をお待ちください。");
+      return;
+    }
+
+    closeActiveWebSocket();
+    stopCamera();
+
+    intentionalCloseRef.current = false;
+    isPausedRef.current = false;
+    hasMeasuredRef.current = false;
+    setIsCameraPaused(false);
+    setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+    setTotalPausedMs(0);
+    setChartHistory([]);
+    setLatestResult(null);
+    setServerWarning(null);
+    setErrorMessage(null);
+    setWarmupElapsedSec(0);
+    setWarmupRequiredSec(DEFAULT_WARMUP_SEC);
+    sessionStartPerfMsRef.current = null;
+    frameBatchRef.current = [];
+
+    const camOk = await startCamera();
+    if (!camOk) {
+      updatePhase("error");
+      return;
+    }
+
+    connectWebSocket();
+  }, [
+    closeActiveWebSocket,
+    connectWebSocket,
+    isModelReady,
+    startCamera,
+    stopCamera,
+    updatePhase,
+  ]);
+
+  const pauseSession = useCallback(() => {
+    if (
+      phaseRef.current === "idle" ||
+      phaseRef.current === "connecting" ||
+      phaseRef.current === "paused" ||
+      phaseRef.current === "error" ||
+      isPausedRef.current
+    ) {
+      return;
+    }
+
+    const ws = wsRef.current;
+    flushBatch();
+    isPausedRef.current = true;
+    setIsCameraPaused(true);
+    updatePhase("paused");
+
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    stopCamera();
+
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "pause", timestamp_ms: Date.now() }));
+    }
+
+    setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+    if (pauseCountdownTimerRef.current !== null) {
+      clearInterval(pauseCountdownTimerRef.current);
+    }
+    pauseCountdownTimerRef.current = setInterval(() => {
+      setPauseRemainingSec((prev) => {
+        if (prev <= 1) {
+          if (pauseCountdownTimerRef.current !== null) {
+            clearInterval(pauseCountdownTimerRef.current);
+            pauseCountdownTimerRef.current = null;
+          }
+          wsEpochRef.current += 1;
+          intentionalCloseRef.current = true;
+          const activeWs = wsRef.current;
+          wsRef.current = null;
+          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+            activeWs.close(1000, "Client 5-minute pause timeout");
+          }
+          isPausedRef.current = false;
+          setIsCameraPaused(false);
+          setServerWarning(
+            "停止から5分経過したためサーバー接続を終了しました（グラフ履歴は保持されています）。"
+          );
+          updatePhase("idle");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  }, [flushBatch, stopCamera, updatePhase]);
+
+  const resumeSession = useCallback(async () => {
+    if (!isPausedRef.current && phaseRef.current !== "paused") {
+      return;
+    }
+
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setErrorMessage(
+        "サーバーとの接続が既に切断されているため再開できません。「カメラ起動・測定開始」から新しく開始してください。"
+      );
+      updatePhase("error");
+      return;
+    }
+
+    if (pauseCountdownTimerRef.current !== null) {
+      clearInterval(pauseCountdownTimerRef.current);
+      pauseCountdownTimerRef.current = null;
+    }
+
+    const camOk = await startCamera();
+    if (!camOk) {
+      setErrorMessage("カメラの再起動に失敗しました。権限を確認してください。");
+      return;
+    }
+
+    if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setErrorMessage(
+        "カメラ再起動中にサーバーとの接続が切断されました。「カメラ起動・測定開始」から新しく開始してください。"
+      );
+      updatePhase("error");
+      return;
+    }
+
+    setErrorMessage(null);
+    isPausedRef.current = false;
+    setIsCameraPaused(false);
+    setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+
+    ws.send(JSON.stringify({ type: "resume", timestamp_ms: Date.now() }));
+
+    updatePhase(hasMeasuredRef.current ? "measuring" : "warmup");
+    startCaptureLoop();
+  }, [clearTimers, startCamera, startCaptureLoop, stopCamera, updatePhase]);
+
+  useEffect(() => {
+    return () => {
+      wsEpochRef.current += 1;
+      intentionalCloseRef.current = true;
+      clearTimers();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        try {
+          ws.close(1000, "Component unmount");
+        } catch {
+          // ignore
+        }
+      }
+      stopCamera();
+    };
+  }, [clearTimers, stopCamera]);
+
+  return {
+    phase,
+    isCameraPaused,
+    pauseRemainingSec,
+    isFaceDetected,
+    warmupElapsedSec,
+    warmupRequiredSec,
+    backendWarmupState,
+    latestResult,
+    chartHistory,
+    serverWarning,
+    errorMessage,
+    sessionId,
+    totalPausedMs,
+    warmupBackend,
+    startSession,
+    pauseSession,
+    resumeSession,
+  };
+}

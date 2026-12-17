@@ -1,0 +1,10 @@
+# Standalone rPPG demo backend dependencies (ML models & Firebase auth excluded)
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+websockets>=13.0
+pydantic>=2.0.0
+PyYAML>=6.0
+numpy>=1.26.0
+pandas>=2.0.0
+scipy>=1.12.0
+neurokit2>=0.2.7
