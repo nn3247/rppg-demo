@@ -36,7 +36,7 @@ async function acquireFaceLandmarker(): Promise<FaceLandmarker> {
       const modelAssetPath =
         "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
       let landmarker: FaceLandmarker;
-      // M-5: GPU delegate を優先し、非対応環境では CPU へ自動フォールバックする
+      // GPU delegate を優先し、非対応環境では CPU へ自動フォールバックする
       try {
         landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
           baseOptions: {

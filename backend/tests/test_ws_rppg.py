@@ -94,14 +94,20 @@ def test_ws_rppg_warmup_then_result_and_ping_pause_resume() -> None:
                         break
                     received.append(msg)
 
-        # Ensure any in-flight step finishes
-        time.sleep(0.05)
-        ws.send_json({"type": "ping", "timestamp_ms": 999999})
-        while True:
-            msg = ws.receive_json()
-            if msg["type"] == "pong" and msg["timestamp_ms"] == 999999:
-                break
-            received.append(msg)
+        # Poll via ping/pong until an in-flight rppg_result arrives (avoids flaky fixed sleep)
+        deadline = time.monotonic() + 2.0
+        poll_seq = 900000
+        while not any(m["type"] == "rppg_result" for m in received):
+            assert time.monotonic() < deadline, "Timed out waiting for rppg_result"
+            poll_seq += 1
+            ws.send_json({"type": "ping", "timestamp_ms": poll_seq})
+            while True:
+                msg = ws.receive_json()
+                if msg["type"] == "pong" and msg["timestamp_ms"] == poll_seq:
+                    break
+                received.append(msg)
+            if not any(m["type"] == "rppg_result" for m in received):
+                time.sleep(0.01)
 
         warmup_msgs = [m for m in received if m["type"] == "warmup"]
         result_msgs = [m for m in received if m["type"] == "rppg_result"]
@@ -115,10 +121,12 @@ def test_ws_rppg_warmup_then_result_and_ping_pause_resume() -> None:
         assert last_res["details"]["snr_db"] > 3.0
         assert last_res["details"]["selected_roi"] == "both"
 
-        # Pause & resume
+        # Pause & resume (drain any in-flight rppg_result emitted just before pause)
         ws.send_json({"type": "pause", "timestamp_ms": 1_765_937_973_000.0})
         st_pause = ws.receive_json()
-        assert st_pause["type"] == "status"
+        while st_pause["type"] != "status":
+            received.append(st_pause)
+            st_pause = ws.receive_json()
         assert st_pause["status"] == "paused"
 
         ws.send_json({"type": "resume", "timestamp_ms": 1_765_937_978_000.0})
@@ -145,6 +153,18 @@ def test_ws_rppg_invalid_json_and_unknown_type() -> None:
         assert err2["type"] == "error"
         assert err2["code"] == "UNKNOWN_MESSAGE_TYPE"
 
+        ws.send_json({"type": "frames", "frames": []})
+        err3 = ws.receive_json()
+        assert err3["type"] == "error"
+        assert err3["code"] == "VALIDATION_ERROR"
+
+        bad_frame = _build_batch(0, 1)[0]
+        bad_frame["rppg"]["bothCheeks"]["r"] = 300.0
+        ws.send_json({"type": "frames", "frames": [bad_frame]})
+        err4 = ws.receive_json()
+        assert err4["type"] == "error"
+        assert err4["code"] == "VALIDATION_ERROR"
+
 
 def test_ws_rppg_pause_timeout_closes_with_4008() -> None:
     app = create_app(
@@ -163,7 +183,55 @@ def test_ws_rppg_pause_timeout_closes_with_4008() -> None:
         err = ws.receive_json()
         assert err["type"] == "error"
         assert err["code"] == "PAUSE_TIMEOUT"
+        assert "0.15s" in err["message"]
 
         with pytest.raises(WebSocketDisconnect) as exc_info:
             ws.receive_text()
         assert exc_info.value.code == 4008
+
+
+def test_ws_rppg_pause_resume_drops_stale_inflight_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from app.session import RppgSession
+
+    started = threading.Event()
+    release = threading.Event()
+    original_step = RppgSession.step_from_snapshot
+
+    def slow_step(self: RppgSession, snapshot: dict):
+        started.set()
+        release.wait(timeout=2.0)
+        return original_step(self, snapshot)
+
+    monkeypatch.setattr(RppgSession, "step_from_snapshot", slow_step)
+
+    app = create_app()
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/rppg") as ws:
+        assert ws.receive_json()["type"] == "ready"
+
+        # First batch immediately triggers step_task (last_step_active_sec is None)
+        ws.send_json({"type": "frames", "frames": _build_batch(0, 5, bpm=72.0)})
+        assert started.wait(timeout=2.0)
+
+        # Pause and quickly resume while the pre-pause step is still in flight
+        ws.send_json({"type": "pause", "timestamp_ms": 1_765_937_961_000.0})
+        st_pause = ws.receive_json()
+        assert st_pause["type"] == "status"
+        assert st_pause["status"] == "paused"
+
+        ws.send_json({"type": "resume", "timestamp_ms": 1_765_937_962_000.0})
+        st_resume = ws.receive_json()
+        assert st_resume["type"] == "status"
+        assert st_resume["status"] == "resumed"
+
+        # Let the stale worker thread finish, then flush with a ping/pong
+        release.set()
+        time.sleep(0.05)
+        ws.send_json({"type": "ping", "timestamp_ms": 4242})
+        reply = ws.receive_json()
+        assert reply == {"type": "pong", "timestamp_ms": 4242}

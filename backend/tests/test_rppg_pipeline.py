@@ -8,9 +8,8 @@ import numpy as np
 import pytest
 
 from app.rppg_pipeline import (
-    RealtimeRppgPipeline,
-    RppgPipelineConfig,
     build_active_timeline,
+    clean_rgb_matrix,
 )
 from app.schemas import RppgResultMessage, WarmupMessage, WarningMessage
 from app.session import RppgSession, SessionConfig
@@ -211,3 +210,96 @@ def test_build_active_timeline_excludes_pause_intervals() -> None:
     keep, active = build_active_timeline(raw, pause_intervals=[(3.0, 8.0)])
     assert keep.tolist() == [True, True, True, False, False, True, True]
     assert np.allclose(active, [0.0, 1.0, 2.0, 5.0, 6.0])
+
+
+def test_clean_rgb_matrix_saturation_does_not_mask_following_valid_frame() -> None:
+    rgb = np.full((30, 9), 150.0, dtype=np.float64)
+    has_face = np.ones(30, dtype=bool)
+    # Single saturated frame; the next valid frame (index 11) must remain finite
+    rgb[10, :] = 255.0
+    rgb[11, :] = 152.0
+
+    cleaned = clean_rgb_matrix(rgb, has_face, fps=25, interp_limit=0)
+    assert np.isnan(cleaned[10]).all()
+    assert np.allclose(cleaned[11], 152.0)
+
+
+def test_recent_window_sec_recovers_after_earlier_face_dropout() -> None:
+    session = RppgSession(
+        SessionConfig(
+            warmup_sec=10.0,
+            window_sec=10.0,
+            buffer_max_sec=20.0,
+            max_nan_ratio=0.1,
+        )
+    )
+    # 15 seconds total: first 4 seconds missing face (26.7% of full buffer),
+    # last 11 seconds 100% detected -> recent 10s window has 100% valid frames.
+    frames = _make_synthetic_rgb_frames(duration_sec=15.0, bpm=72.0)
+    for f in frames:
+        if f["time"] < 4.0:
+            f["face_detected"] = False
+            f["rppg"] = None
+
+    session.add_frames(frames)
+    msg = session.step()
+    assert isinstance(msg, RppgResultMessage)
+    assert msg.details.valid_frame_ratio == pytest.approx(1.0)
+    assert msg.bpm is not None
+    assert abs(msg.bpm - 72.0) <= 4.0
+
+
+def test_physiological_bpm_guard_masks_out_of_range_values() -> None:
+    from app.session import _resolve_bpm_outputs
+
+    assert _resolve_bpm_outputs(72.3456) == (72.346, 72.346)
+    assert _resolve_bpm_outputs(44.9) == (None, 44.9)
+    assert _resolve_bpm_outputs(150.1) == (None, 150.1)
+    assert _resolve_bpm_outputs(float("nan")) == (None, None)
+
+
+def test_out_of_order_and_duplicate_timestamps_are_normalized() -> None:
+    session = RppgSession(SessionConfig(warmup_sec=10.0, buffer_max_sec=20.0))
+    frames = _make_synthetic_rgb_frames(duration_sec=12.0, bpm=78.0)
+
+    # Shuffle within batches and duplicate several frames
+    batch1 = list(reversed(frames[:150]))
+    batch2 = list(reversed(frames[145:]))  # overlaps 5 timestamps with batch1
+    session.add_frames(batch1)
+    session.add_frames(batch2)
+
+    times = [rec[0] for rec in session.frames]
+    assert times == sorted(times)
+    assert len(times) == len(set(round(t, 6) for t in times))
+
+    msg = session.step()
+    assert isinstance(msg, RppgResultMessage)
+    assert msg.bpm is not None
+    assert abs(msg.bpm - 78.0) <= 3.5
+
+
+def test_frames_received_while_paused_are_ignored() -> None:
+    session = RppgSession(SessionConfig(warmup_sec=10.0, buffer_max_sec=20.0))
+    part1 = _make_synthetic_rgb_frames(duration_sec=3.0, bpm=72.0)
+    session.add_frames(part1)
+    count_before_pause = len(session.frames)
+
+    session.pause(timestamp_ms=part1[-1]["client_epoch_ms"])
+    ignored = _make_synthetic_rgb_frames(duration_sec=2.0, bpm=72.0, t_offset=4.0)
+    session.add_frames(ignored)
+
+    assert len(session.frames) == count_before_pause
+
+
+def test_rgb_value_rejects_nan_and_out_of_bounds() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas import RGBValue
+
+    assert RGBValue(r=0.0, g=127.5, b=255.0).g == 127.5
+    with pytest.raises(ValidationError):
+        RGBValue(r=float("nan"), g=100.0, b=100.0)
+    with pytest.raises(ValidationError):
+        RGBValue(r=256.0, g=100.0, b=100.0)
+    with pytest.raises(ValidationError):
+        RGBValue(r=-1.0, g=100.0, b=100.0)

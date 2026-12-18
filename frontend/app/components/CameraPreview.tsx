@@ -262,15 +262,23 @@ export default function CameraPreview({
         </div>
       </div>
 
-      {(cameraError || serverWarning || errorMessage) && (
-        <div
-          className="shrink-0 rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 text-[11px] text-[#92400E] break-words"
-          role="status"
-          aria-live="polite"
-        >
-          {errorMessage || cameraError || serverWarning}
-        </div>
-      )}
+      {(cameraError || serverWarning || errorMessage) && (() => {
+        const isErrorBanner = Boolean(errorMessage || cameraError);
+        const bannerText = errorMessage || cameraError || serverWarning;
+        return (
+          <div
+            className={`shrink-0 rounded-[8px] border px-2.5 py-1.5 text-[11px] break-words ${
+              isErrorBanner
+                ? "border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]"
+                : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
+            }`}
+            role={isErrorBanner ? "alert" : "status"}
+            aria-live={isErrorBanner ? "assertive" : "polite"}
+          >
+            {bannerText}
+          </div>
+        );
+      })()}
     </div>
   );
 }

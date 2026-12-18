@@ -1,6 +1,6 @@
 // ============================================================
 // components/charts/chartUtils.ts
-// 4種 SVG 時系列チャート共通のレスポンシブ計測・ホバー座標解決・時間整形ヘルパー
+// SVG 時系列チャート用のレスポンシブ計測・ホバー座標解決・時間整形ヘルパー
 // ============================================================
 
 "use client";
@@ -54,20 +54,33 @@ export function formatElapsedMmSs(sec: number): string {
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
 
-/** SVG マウス移動イベントから直近データ点インデックスを解決する */
-export function resolveHoverIndex(
+/** SVG マウス移動イベントから時間軸上で直近のデータ点インデックスを解決する */
+export function resolveHoverIndexByTime(
   e: React.MouseEvent<SVGSVGElement>,
   svgWidth: number,
   padLeft: number,
   innerWidth: number,
-  pointCount: number
+  points: ReadonlyArray<{ time: number }>,
+  xMin: number,
+  xMax: number
 ): number | null {
-  if (pointCount <= 0) return null;
+  if (points.length === 0) return null;
   const rect = e.currentTarget.getBoundingClientRect();
-  if (rect.width <= 0) return null;
+  if (rect.width <= 0 || innerWidth <= 0) return null;
   const relX = ((e.clientX - rect.left) / rect.width) * svgWidth;
   const ratio = Math.max(0, Math.min(1, (relX - padLeft) / innerWidth));
-  return Math.round(ratio * (pointCount - 1));
+  const hoverTime = xMin + ratio * Math.max(0, xMax - xMin);
+
+  let nearestIdx = 0;
+  let nearestDist = Math.abs(points[0].time - hoverTime);
+  for (let i = 1; i < points.length; i++) {
+    const dist = Math.abs(points[i].time - hoverTime);
+    if (dist < nearestDist) {
+      nearestDist = dist;
+      nearestIdx = i;
+    }
+  }
+  return nearestIdx;
 }
 
 /** ホバーツールチップがカード枠外にはみ出さないように左位置 (%) をクランプする */

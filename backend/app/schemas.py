@@ -13,9 +13,9 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 class RGBValue(BaseModel):
     """Single region average RGB triplet."""
 
-    r: float
-    g: float
-    b: float
+    r: float = Field(..., allow_inf_nan=False, ge=0.0, le=255.0)
+    g: float = Field(..., allow_inf_nan=False, ge=0.0, le=255.0)
+    b: float = Field(..., allow_inf_nan=False, ge=0.0, le=255.0)
 
 
 class RppgRegionAverages(BaseModel):

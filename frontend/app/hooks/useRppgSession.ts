@@ -83,9 +83,12 @@ export function useRppgSession({
   // Mutable refs for 25fps rAF loop & WebSocket lifecycle
   const wsRef = useRef<WebSocket | null>(null);
   const wsEpochRef = useRef(0);
+  const sessionEpochRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const phaseRef = useRef<SessionPhase>("idle");
   const isPausedRef = useRef(false);
+  const isResumingRef = useRef(false);
+  const pauseStartedAtMsRef = useRef<number | null>(null);
   const intentionalCloseRef = useRef(false);
   const hasMeasuredRef = useRef(false);
   const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -95,6 +98,7 @@ export function useRppgSession({
 
   // Sampling & MediaPipe loop timing
   const lastSampleTimeRef = useRef(0);
+  const nextSampleTimeRef = useRef(0);
   const lastVideoTimeRef = useRef(-1);
   const lastDetectMsRef = useRef(-1);
   const sessionStartPerfMsRef = useRef<number | null>(null);
@@ -169,11 +173,12 @@ export function useRppgSession({
         rafRef.current = requestAnimationFrame(captureLoopRef.current);
       }
 
-      if (timestamp - lastSampleTimeRef.current < FRAME_INTERVAL_MS) {
+      if (nextSampleTimeRef.current === 0) {
+        nextSampleTimeRef.current = timestamp;
+      }
+      if (timestamp < nextSampleTimeRef.current) {
         return;
       }
-      const prevSampleTs = lastSampleTimeRef.current;
-      lastSampleTimeRef.current = timestamp;
 
       const video = videoRef.current;
       const canvas = canvasRef.current;
@@ -187,6 +192,15 @@ export function useRppgSession({
       ) {
         return;
       }
+
+      const prevSampleTs = lastSampleTimeRef.current;
+      lastSampleTimeRef.current = timestamp;
+      // 60Hz モニター環境でも平均 25fps を維持する（大幅遅延時はバースト防止のためリセット）
+      const nextTarget = nextSampleTimeRef.current + FRAME_INTERVAL_MS;
+      nextSampleTimeRef.current =
+        timestamp - nextTarget > FRAME_INTERVAL_MS
+          ? timestamp + FRAME_INTERVAL_MS
+          : nextTarget;
 
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return;
@@ -258,34 +272,40 @@ export function useRppgSession({
       cancelAnimationFrame(rafRef.current);
     }
     lastSampleTimeRef.current = 0;
+    nextSampleTimeRef.current = 0;
     lastVideoTimeRef.current = -1;
     if (captureLoopRef.current) {
       rafRef.current = requestAnimationFrame(captureLoopRef.current);
     }
   }, []);
 
-  const closeActiveWebSocket = useCallback(() => {
-    wsEpochRef.current += 1;
-    intentionalCloseRef.current = true;
-    clearTimers();
-    const ws = wsRef.current;
-    wsRef.current = null;
-    if (ws) {
-      try {
-        if (
-          ws.readyState === WebSocket.OPEN ||
-          ws.readyState === WebSocket.CONNECTING
-        ) {
-          ws.close(1000, "Client closed session");
+  const closeActiveWebSocket = useCallback(
+    (reason = "Client closed session") => {
+      wsEpochRef.current += 1;
+      intentionalCloseRef.current = true;
+      pauseStartedAtMsRef.current = null;
+      clearTimers();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        try {
+          if (
+            ws.readyState === WebSocket.OPEN ||
+            ws.readyState === WebSocket.CONNECTING
+          ) {
+            ws.close(1000, reason);
+          }
+        } catch {
+          // ignore close error
         }
-      } catch {
-        // ignore close error
       }
-    }
-  }, [clearTimers]);
+    },
+    [clearTimers]
+  );
 
   const connectWebSocket = useCallback(() => {
     const myEpoch = ++wsEpochRef.current;
+    intentionalCloseRef.current = false;
     updatePhase("connecting");
     setErrorMessage(null);
 
@@ -381,7 +401,9 @@ export function useRppgSession({
 
       clearTimers();
       stopCamera();
+      pauseStartedAtMsRef.current = null;
       isPausedRef.current = false;
+      isResumingRef.current = false;
       setIsCameraPaused(false);
       setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
 
@@ -421,11 +443,14 @@ export function useRppgSession({
       return;
     }
 
+    const myStartEpoch = ++sessionEpochRef.current;
     closeActiveWebSocket();
     stopCamera();
 
     intentionalCloseRef.current = false;
     isPausedRef.current = false;
+    isResumingRef.current = false;
+    pauseStartedAtMsRef.current = null;
     hasMeasuredRef.current = false;
     setIsCameraPaused(false);
     setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
@@ -438,8 +463,15 @@ export function useRppgSession({
     setWarmupRequiredSec(DEFAULT_WARMUP_SEC);
     sessionStartPerfMsRef.current = null;
     frameBatchRef.current = [];
+    updatePhase("connecting");
 
     const camOk = await startCamera();
+    if (sessionEpochRef.current !== myStartEpoch) {
+      if (camOk) {
+        stopCamera();
+      }
+      return;
+    }
     if (!camOk) {
       updatePhase("error");
       return;
@@ -456,9 +488,22 @@ export function useRppgSession({
   ]);
 
   const pauseSession = useCallback(() => {
+    // 接続中（カメラ起動待ち・WS ready 待ち）の停止は接続試行をキャンセルして待機へ戻す
+    if (phaseRef.current === "connecting") {
+      sessionEpochRef.current += 1;
+      closeActiveWebSocket("Client cancelled connection");
+      stopCamera();
+      isPausedRef.current = false;
+      isResumingRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      frameBatchRef.current = [];
+      updatePhase("idle");
+      return;
+    }
+
     if (
       phaseRef.current === "idle" ||
-      phaseRef.current === "connecting" ||
       phaseRef.current === "paused" ||
       phaseRef.current === "error" ||
       isPausedRef.current
@@ -469,6 +514,8 @@ export function useRppgSession({
     const ws = wsRef.current;
     flushBatch();
     isPausedRef.current = true;
+    isResumingRef.current = false;
+    pauseStartedAtMsRef.current = Date.now();
     setIsCameraPaused(true);
     updatePhase("paused");
 
@@ -487,39 +534,39 @@ export function useRppgSession({
       clearInterval(pauseCountdownTimerRef.current);
     }
     pauseCountdownTimerRef.current = setInterval(() => {
-      setPauseRemainingSec((prev) => {
-        if (prev <= 1) {
-          if (pauseCountdownTimerRef.current !== null) {
-            clearInterval(pauseCountdownTimerRef.current);
-            pauseCountdownTimerRef.current = null;
-          }
-          wsEpochRef.current += 1;
-          intentionalCloseRef.current = true;
-          const activeWs = wsRef.current;
-          wsRef.current = null;
-          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-            activeWs.close(1000, "Client 5-minute pause timeout");
-          }
-          isPausedRef.current = false;
-          setIsCameraPaused(false);
-          setServerWarning(
-            "停止から5分経過したためサーバー接続を終了しました（グラフ履歴は保持されています）。"
-          );
-          updatePhase("idle");
-          return 0;
-        }
-        return prev - 1;
-      });
+      const startedAt = pauseStartedAtMsRef.current;
+      if (startedAt === null || !isPausedRef.current) {
+        return;
+      }
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const remaining = Math.max(0, PAUSE_TIMEOUT_SEC - elapsedSec);
+      setPauseRemainingSec(remaining);
+      if (remaining <= 0) {
+        sessionEpochRef.current += 1;
+        closeActiveWebSocket("Client 5-minute pause timeout");
+        stopCamera();
+        isPausedRef.current = false;
+        isResumingRef.current = false;
+        setIsCameraPaused(false);
+        setServerWarning(
+          "停止から5分経過したためサーバー接続を終了しました（グラフ履歴は保持されています）。"
+        );
+        updatePhase("idle");
+      }
     }, 1000);
-  }, [flushBatch, stopCamera, updatePhase]);
+  }, [closeActiveWebSocket, flushBatch, stopCamera, updatePhase]);
 
   const resumeSession = useCallback(async () => {
-    if (!isPausedRef.current && phaseRef.current !== "paused") {
+    if (
+      (!isPausedRef.current && phaseRef.current !== "paused") ||
+      isResumingRef.current
+    ) {
       return;
     }
 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
+      pauseStartedAtMsRef.current = null;
       clearTimers();
       stopCamera();
       isPausedRef.current = false;
@@ -532,18 +579,30 @@ export function useRppgSession({
       return;
     }
 
-    if (pauseCountdownTimerRef.current !== null) {
-      clearInterval(pauseCountdownTimerRef.current);
-      pauseCountdownTimerRef.current = null;
+    const myEpoch = sessionEpochRef.current;
+    isResumingRef.current = true;
+    let camOk = false;
+    try {
+      camOk = await startCamera();
+    } finally {
+      isResumingRef.current = false;
     }
 
-    const camOk = await startCamera();
+    // カメラ再起動待ち中にタイムアウト・新規開始・アンマウントが発生した場合は中断する
+    if (sessionEpochRef.current !== myEpoch || !isPausedRef.current) {
+      if (camOk) {
+        stopCamera();
+      }
+      return;
+    }
+
     if (!camOk) {
       setErrorMessage("カメラの再起動に失敗しました。権限を確認してください。");
       return;
     }
 
     if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+      pauseStartedAtMsRef.current = null;
       clearTimers();
       stopCamera();
       isPausedRef.current = false;
@@ -556,6 +615,11 @@ export function useRppgSession({
       return;
     }
 
+    if (pauseCountdownTimerRef.current !== null) {
+      clearInterval(pauseCountdownTimerRef.current);
+      pauseCountdownTimerRef.current = null;
+    }
+    pauseStartedAtMsRef.current = null;
     setErrorMessage(null);
     isPausedRef.current = false;
     setIsCameraPaused(false);
@@ -569,8 +633,11 @@ export function useRppgSession({
 
   useEffect(() => {
     return () => {
+      sessionEpochRef.current += 1;
       wsEpochRef.current += 1;
       intentionalCloseRef.current = true;
+      pauseStartedAtMsRef.current = null;
+      isResumingRef.current = false;
       clearTimers();
       const ws = wsRef.current;
       wsRef.current = null;
