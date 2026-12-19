@@ -32,17 +32,26 @@ function getSnrBadgeStyle(snrDb: number | null): {
   if (snrDb === null || !Number.isFinite(snrDb) || snrDb <= -90.0) {
     return {
       label: "SNR --.- dB",
-      classes: "bg-[#F1F5F9] text-[#64748B]",
+      classes: "bg-[#F7F6F2] text-[#57534E] border-[#E4E2DC]",
     };
   }
   const formatted = `SNR ${snrDb >= 0 ? "+" : ""}${snrDb.toFixed(1)} dB`;
   if (snrDb >= 3.0) {
-    return { label: formatted, classes: "bg-[#ECFDF5] text-[#047857]" };
+    return {
+      label: `${formatted} · 良好`,
+      classes: "bg-[#F0FDFA] text-[#0F766E] border-[#99F6E4]",
+    };
   }
   if (snrDb >= 0.0) {
-    return { label: formatted, classes: "bg-[#FFFBEB] text-[#B45309]" };
+    return {
+      label: `${formatted} · 注意`,
+      classes: "bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]",
+    };
   }
-  return { label: formatted, classes: "bg-[#FFF1F2] text-[#BE123C]" };
+  return {
+    label: `${formatted} · 不良`,
+    classes: "bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]",
+  };
 }
 
 export default function HeartRateChart({
@@ -106,19 +115,19 @@ export default function HeartRateChart({
   const snrBadge = getSnrBadgeStyle(shownSnrDb);
 
   return (
-    <div className="h-full min-h-[280px] bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col gap-3 overflow-hidden text-[#0F172A]">
-      {/* Unified Header: Title + Compact SNR Badge + Prominent BPM Display */}
-      <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 border-b border-[#F1F5F9] pb-3">
+    <div className="h-full min-h-[280px] bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] p-4 flex flex-col gap-3 overflow-hidden text-[#18181B]">
+      {/* Unified Header: Title + Compact SNR Indicator + Prominent BPM Display */}
+      <div className="shrink-0 flex flex-wrap items-end justify-between gap-3 border-b border-[#E4E2DC] pb-3">
         <div className="flex flex-col gap-1.5">
           <div className="flex items-baseline gap-2">
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">心拍数</h2>
-            <span className="text-[11px] text-[#64748B]">
+            <h2 className="text-[15px] font-semibold text-[#18181B]">心拍数</h2>
+            <span className="text-[11px] text-[#57534E]">
               rPPG 推定値 / 直近120秒
             </span>
           </div>
           <div className="flex items-center">
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-[6px] text-[10px] font-mono font-medium tabular-nums ${snrBadge.classes}`}
+              className={`inline-flex items-center px-2 py-0.5 rounded-[3px] border text-[10px] font-mono font-medium tabular-nums ${snrBadge.classes}`}
             >
               {snrBadge.label}
             </span>
@@ -126,10 +135,10 @@ export default function HeartRateChart({
         </div>
 
         <div className="flex items-baseline gap-1.5" aria-live="polite">
-          <span className="text-[36px] sm:text-[42px] leading-none font-bold font-mono tabular-nums tracking-tight text-[#0F172A]">
+          <span className="text-[36px] sm:text-[42px] leading-none font-bold font-mono tabular-nums tracking-tight text-[#18181B]">
             {shownBpm !== null ? shownBpm.toFixed(1) : "--.-"}
           </span>
-          <span className="text-[13px] font-semibold text-[#64748B]">BPM</span>
+          <span className="text-[13px] font-medium text-[#57534E]">BPM</span>
         </div>
       </div>
 
@@ -166,13 +175,13 @@ export default function HeartRateChart({
                   y1={y}
                   x2={width - PAD.right}
                   y2={y}
-                  stroke="#F1F5F9"
+                  stroke="#EFEDE7"
                 />
                 <text
                   x={PAD.left - 6}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#64748B] text-[10px] font-mono tabular-nums"
+                  className="fill-[#57534E] text-[10px] font-mono tabular-nums"
                 >
                   {tick}
                 </text>
@@ -190,7 +199,7 @@ export default function HeartRateChart({
                   y1={PAD.top}
                   x2={x}
                   y2={baselineY}
-                  stroke="#F1F5F9"
+                  stroke="#EFEDE7"
                 />
                 <text
                   x={x}
@@ -198,7 +207,7 @@ export default function HeartRateChart({
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
-                  className="fill-[#64748B] text-[10px] font-mono tabular-nums"
+                  className="fill-[#57534E] text-[10px] font-mono tabular-nums"
                 >
                   {formatElapsedMmSs(tVal)}
                 </text>
@@ -220,12 +229,17 @@ export default function HeartRateChart({
                   <polyline
                     fill="none"
                     stroke="#E11D48"
-                    strokeWidth={2}
+                    strokeWidth={1.85}
                     strokeLinejoin="round"
                     points={pts}
                   />
                 ) : (
-                  <circle cx={coords[0].x} cy={coords[0].y} r={3} fill="#E11D48" />
+                  <circle
+                    cx={coords[0].x}
+                    cy={coords[0].y}
+                    r={3}
+                    fill="#E11D48"
+                  />
                 )}
               </g>
             );
@@ -247,7 +261,7 @@ export default function HeartRateChart({
                 y1={PAD.top}
                 x2={toX(hoveredPoint.time)}
                 y2={baselineY}
-                stroke="#94A3B8"
+                stroke="#78716C"
                 strokeWidth={1}
                 strokeDasharray="2 2"
               />
@@ -267,15 +281,15 @@ export default function HeartRateChart({
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[10px] font-mono tabular-nums text-[#0F172A] whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[4px] border border-[#E4E2DC] bg-[#FFFFFF] px-2.5 py-1 text-[10px] font-mono tabular-nums text-[#18181B] whitespace-nowrap"
             style={{
               left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
-            <span className="text-[#64748B] mr-2">
+            <span className="text-[#57534E] mr-2">
               {formatElapsedMmSs(hoveredPoint.time)}
             </span>
-            <span className="text-[#0F172A] font-semibold">
+            <span className="text-[#18181B] font-semibold">
               {typeof hoveredPoint.bpm === "number"
                 ? `${hoveredPoint.bpm.toFixed(1)} BPM`
                 : "BPM 算出待機中"}
@@ -285,7 +299,7 @@ export default function HeartRateChart({
 
         {!hasAnyValid && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-[12px] text-[#64748B]">
+            <span className="text-[12px] text-[#57534E]">
               {data.length > 0
                 ? "rPPG 信号不良 / 計測待機中..."
                 : "10秒間のウォームアップ完了後に心拍数を表示します"}

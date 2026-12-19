@@ -18,50 +18,41 @@ interface HeaderBarProps {
   elapsedSec: number;
 }
 
-type BadgeTone = "idle" | "active" | "warn" | "error";
-
-const BADGE_TONE_CLASSES: Record<BadgeTone, string> = {
-  idle: "bg-[#F1F5F9] text-[#475569]",
-  active: "bg-[#ECFDF5] text-[#047857]",
-  warn: "bg-[#FFFBEB] text-[#B45309]",
-  error: "bg-[#FFF1F2] text-[#BE123C]",
-};
-
-const PHASE_LABELS: Record<
+const PHASE_INDICATOR: Record<
   SessionPhase,
-  { text: string; tone: BadgeTone; dotColor: string; pulse?: boolean }
+  { text: string; dotClass: string; textClass: string; pulse?: boolean }
 > = {
   idle: {
-    text: "待機",
-    tone: "idle",
-    dotColor: "bg-[#94A3B8]",
+    text: "待機中",
+    dotClass: "bg-[#78716C]",
+    textClass: "text-[#44403C]",
   },
   connecting: {
     text: "接続中",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    dotClass: "bg-[#0F766E]",
+    textClass: "text-[#18181B]",
     pulse: true,
   },
   warmup: {
-    text: "ウォームアップ中",
-    tone: "warn",
-    dotColor: "bg-[#D97706]",
+    text: "準備中",
+    dotClass: "bg-[#0F766E]",
+    textClass: "text-[#18181B]",
     pulse: true,
   },
   measuring: {
-    text: "計測中 / 接続済み",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    text: "計測中",
+    dotClass: "bg-[#0F766E]",
+    textClass: "text-[#18181B]",
   },
   paused: {
-    text: "停止中（再開可）",
-    tone: "warn",
-    dotColor: "bg-[#D97706]",
+    text: "一時停止",
+    dotClass: "bg-[#78716C]",
+    textClass: "text-[#44403C]",
   },
   error: {
     text: "エラー",
-    tone: "error",
-    dotColor: "bg-[#E11D48]",
+    dotClass: "bg-[#B91C1C]",
+    textClass: "text-[#B91C1C]",
   },
 };
 
@@ -73,73 +64,76 @@ export default function HeaderBar({
   validFrameRatio,
   elapsedSec,
 }: HeaderBarProps) {
-  const badge = PHASE_LABELS[phase];
+  const indicator = PHASE_INDICATOR[phase];
   const isStreaming = phase === "warmup" || phase === "measuring";
+  const isMeasuring = phase === "measuring";
+  const isFaceMissing = isStreaming && !isCameraPaused && !isFaceDetected;
 
-  const faceStatusLabel = isCameraPaused
-    ? "一時停止"
+  const faceValue = isCameraPaused
+    ? "停止"
     : !isStreaming
       ? "待機"
       : isFaceDetected
-        ? "安定"
+        ? validFrameRatio !== null && isMeasuring
+          ? `${(validFrameRatio * 100).toFixed(0)}%`
+          : "安定"
         : "未検出";
-  const faceTone: BadgeTone = isCameraPaused
-    ? "warn"
-    : !isStreaming
-      ? "idle"
-      : isFaceDetected
-        ? "active"
-        : "error";
+  const faceValueClass = isFaceMissing
+    ? "text-[#B91C1C]"
+    : isStreaming && isFaceDetected
+      ? "text-[#18181B]"
+      : "text-[#57534E]";
 
   return (
-    <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 sm:px-4 py-2 z-40 text-[#0F172A]">
-      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
-        {/* Left: Brand Title & Session Status Badge */}
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
+    <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E4E2DC] px-3 sm:px-5 py-2 z-40 text-[#18181B]">
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+        {/* Left: Brand Title & Real State Indicator */}
+        <div className="flex flex-wrap items-center gap-3.5">
+          <h1 className="font-display text-[16px] sm:text-[17px] font-bold tracking-tight text-[#18181B] whitespace-nowrap">
             rPPG 心拍数リアルタイムデモ
           </h1>
 
           <span
-            className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${BADGE_TONE_CLASSES[badge.tone]}`}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap"
             aria-live="polite"
           >
             <span
-              className={`w-[6px] h-[6px] rounded-full ${badge.dotColor} ${
-                badge.pulse ? "animate-pulse" : ""
+              className={`w-[6px] h-[6px] rounded-full ${indicator.dotClass} ${
+                indicator.pulse ? "animate-pulse" : ""
               }`}
+              aria-hidden="true"
             />
-            {badge.text}
+            <span className={`text-xs font-medium ${indicator.textClass}`}>
+              {indicator.text}
+            </span>
           </span>
         </div>
 
-        {/* Right: Face Tracking Status & Elapsed Time */}
+        {/* Right: Hairline Metrics Bar (phase5 instrument style) */}
         <div
-          className="flex flex-wrap items-center gap-1.5 text-[11px]"
+          className="inline-flex items-center border border-[#E4E2DC] rounded-[4px] bg-[#FFFFFF] divide-x divide-[#E4E2DC]"
           aria-label="計測ステータス"
         >
-          <span
-            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[faceTone]}`}
-          >
-            <span>顔トラッキング: {faceStatusLabel}</span>
-            {validFrameRatio !== null && (
-              <span className="text-[10px] font-mono tabular-nums opacity-80">
-                ({(validFrameRatio * 100).toFixed(0)}%)
-              </span>
-            )}
-          </span>
+          <div className="hidden sm:inline-flex px-2.5 py-1 items-baseline gap-1.5 whitespace-nowrap">
+            <span className="text-[11px] text-[#57534E]">顔検出</span>
+            <span
+              className={`text-xs font-medium tabular-nums ${faceValueClass}`}
+            >
+              {faceValue}
+            </span>
+          </div>
 
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] bg-[#F1F5F9] text-[#475569] font-medium whitespace-nowrap">
-            <span>経過</span>
-            <span className="font-semibold font-mono tabular-nums text-[#0F172A]">
+          <div className="px-2.5 py-1 inline-flex items-baseline gap-1.5 whitespace-nowrap">
+            <span className="text-[11px] text-[#57534E]">経過</span>
+            <span className="text-xs font-medium font-mono tabular-nums text-[#18181B]">
               {formatElapsedMmSs(elapsedSec)}
             </span>
             {isCameraPaused && (
-              <span className="text-[10px] text-[#B45309] font-mono tabular-nums">
-                (残り {formatElapsedMmSs(pauseRemainingSec)})
+              <span className="text-[11px] font-mono tabular-nums text-[#92400E] ml-1">
+                残り {formatElapsedMmSs(pauseRemainingSec)}
               </span>
             )}
-          </span>
+          </div>
         </div>
       </div>
     </header>
