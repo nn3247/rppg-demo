@@ -139,6 +139,7 @@ def create_app(
 
         send_lock = asyncio.Lock()
         step_task: Optional[asyncio.Task[None]] = None
+        step_epoch = 0
 
         async def _send_json_safe(data: dict[str, Any]) -> None:
             async with send_lock:
@@ -147,19 +148,22 @@ def create_app(
         async def _run_rppg_step(
             target_session: RppgSession,
             snapshot: dict[str, Any],
+            expected_epoch: int,
         ) -> None:
             try:
                 out_msg = await asyncio.to_thread(
                     target_session.step_from_snapshot, snapshot
                 )
-                if not target_session.is_paused:
+                if expected_epoch == step_epoch and not target_session.is_paused:
                     await _send_json_safe(out_msg.model_dump())
             except asyncio.CancelledError:
-                raise
+                return
             except (WebSocketDisconnect, RuntimeError):
                 return
             except Exception as exc:
                 logger.exception("Unhandled error during rPPG step: %s", exc)
+                if expected_epoch != step_epoch or target_session.is_paused:
+                    return
                 try:
                     await _send_json_safe(
                         ErrorMessage(
@@ -191,7 +195,10 @@ def create_app(
                         await _send_json_safe(
                             ErrorMessage(
                                 code="PAUSE_TIMEOUT",
-                                message="Paused session exceeded maximum timeout (300s).",
+                                message=(
+                                    "Paused session exceeded maximum timeout "
+                                    f"({active_cfg.pause_timeout_sec:g}s)."
+                                ),
                             ).model_dump()
                         )
                         await websocket.close(code=4008, reason="Pause timeout")
@@ -219,10 +226,14 @@ def create_app(
                         ):
                             snapshot = session.snapshot_for_step()
                             step_task = asyncio.create_task(
-                                _run_rppg_step(session, snapshot)
+                                _run_rppg_step(session, snapshot, step_epoch)
                             )
                     elif msg_type == "pause":
                         msg = PauseMessage.model_validate(payload)
+                        step_epoch += 1
+                        if step_task is not None and not step_task.done():
+                            step_task.cancel()
+                        step_task = None
                         status_msg = session.pause(timestamp_ms=msg.timestamp_ms)
                         await _send_json_safe(status_msg.model_dump())
                     elif msg_type == "resume":
@@ -231,7 +242,10 @@ def create_app(
                             await _send_json_safe(
                                 ErrorMessage(
                                     code="PAUSE_TIMEOUT",
-                                    message="Paused session exceeded maximum timeout (300s).",
+                                    message=(
+                                        "Paused session exceeded maximum timeout "
+                                        f"({active_cfg.pause_timeout_sec:g}s)."
+                                    ),
                                 ).model_dump()
                             )
                             await websocket.close(code=4008, reason="Pause timeout")

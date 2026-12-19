@@ -10,7 +10,7 @@ import type { ChartPoint } from "../../types";
 import {
   clampTooltipLeftPct,
   formatElapsedMmSs,
-  resolveHoverIndex,
+  resolveHoverIndexByTime,
   useContainerSize,
 } from "./chartUtils";
 
@@ -144,7 +144,15 @@ export default function HeartRateChart({
           aria-label="心拍数の時系列グラフ"
           onMouseMove={(e) =>
             setHoverIdx(
-              resolveHoverIndex(e, width, PAD.left, innerW, data.length)
+              resolveHoverIndexByTime(
+                e,
+                width,
+                PAD.left,
+                innerW,
+                data,
+                xMin,
+                xMax
+              )
             )
           }
           onMouseLeave={() => setHoverIdx(null)}

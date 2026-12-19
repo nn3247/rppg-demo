@@ -60,8 +60,12 @@ export default function RppgDashboard() {
     }
   }, [backendWarmupState, warmupBackend]);
 
-  const elapsedSec =
-    latestResult?.time ?? (phase === "warmup" ? warmupElapsedSec : 0);
+  const elapsedSec = latestResult?.time ?? warmupElapsedSec;
+  const effectiveWarning =
+    serverWarning ??
+    (phase === "idle" && backendWarmupState === "error"
+      ? "バックエンドサーバー（/health）に接続できません。サーバーが起動しているか確認してください。"
+      : null);
 
   return (
     <div className="min-h-screen lg:h-dvh lg:max-h-dvh lg:overflow-hidden flex flex-col bg-[#F8FAFC] text-[#0F172A] overflow-x-hidden">
@@ -88,7 +92,7 @@ export default function RppgDashboard() {
             warmupElapsedSec={warmupElapsedSec}
             warmupRequiredSec={warmupRequiredSec}
             cameraError={modelError ?? cameraError}
-            serverWarning={serverWarning}
+            serverWarning={effectiveWarning}
             errorMessage={errorMessage}
             onStartFresh={() => void startSession()}
             onPauseStop={pauseSession}
