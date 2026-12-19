@@ -13,6 +13,7 @@ dependencies so ``rppg_demo/`` can live in its own standalone repository:
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Optional, Sequence
@@ -25,6 +26,8 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy.interpolate import PchipInterpolator
 from scipy.signal import butter, sosfiltfilt, welch
+
+logger = logging.getLogger(__name__)
 
 
 # Column order inside compact (N, 9) RGB arrays:
@@ -172,8 +175,12 @@ def clean_rgb_matrix(
     if arr.size == 0:
         return arr
 
-    # 1. Physical saturation / occlusion check
+    # 1. Apply physical saturation / occlusion and face-missing masks first so
+    #    saturated frames do not induce false 1st-diff spikes on adjacent valid frames.
     mask_physical = (arr <= min_val) | (arr >= max_val)
+    arr[mask_physical] = np.nan
+    if has_face is not None and len(has_face) == len(arr):
+        arr[~has_face] = np.nan
 
     # 2. Sudden luminance spike check (centered 1s rolling window on |diff|)
     window_size = max(3, int(fps * 1.0))
@@ -191,10 +198,8 @@ def clean_rgb_matrix(
         & (df_diff > diff_threshold)
     ).to_numpy()
 
-    # 3. Apply masks (including face-missing rows)
-    arr[mask_physical | mask_spike] = np.nan
-    if has_face is not None and len(has_face) == len(arr):
-        arr[~has_face] = np.nan
+    # 3. Mask detected spikes
+    arr[mask_spike] = np.nan
 
     # 4. Interpolate only short gaps (up to interp_limit frames)
     if np.isnan(arr).any() and interp_limit > 0:
@@ -227,25 +232,11 @@ def resample_rgb_matrix(
         return t_new, np.asarray(interp_fn(t_new), dtype=np.float64)
 
     out = np.full((n_new, n_cols), np.nan, dtype=np.float64)
-    # Precompute nearest-neighbor original index for NaN mask restoration.
-    right_idx = np.searchsorted(times, t_new, side="left")
-    right_idx = np.clip(right_idx, 0, len(times) - 1)
-    left_idx = np.clip(right_idx - 1, 0, len(times) - 1)
-    nearest_idx = np.where(
-        np.abs(t_new - times[left_idx]) <= np.abs(times[right_idx] - t_new),
-        left_idx,
-        right_idx,
-    )
-
     for col in range(n_cols):
-        col_nan = nan_mask[:, col]
-        if col_nan.all():
+        if nan_mask[:, col].all():
             continue
         y_filled = _fill_1d_linear_edge(rgb[:, col])
-        y_resamp = PchipInterpolator(times, y_filled, extrapolate=True)(t_new)
-        if col_nan.any():
-            y_resamp[col_nan[nearest_idx]] = np.nan
-        out[:, col] = y_resamp
+        out[:, col] = PchipInterpolator(times, y_filled, extrapolate=True)(t_new)
 
     return t_new, out
 
@@ -313,7 +304,7 @@ def apply_bvp_bandpass(
             Wn=[lowcut, highcut],
             btype="bandpass",
             output="sos",
-            fs=int(fs),
+            fs=fs,
         )
     filtered = sosfiltfilt(sos, filled)
     if not valid_mask.all():
@@ -412,7 +403,8 @@ def extract_latest_bpm(
             ),
             dtype=np.float64,
         )
-    except Exception:
+    except Exception as exc:
+        logger.debug("Peak detection / BPM extraction failed: %s", exc)
         return float("nan")
 
     if ma_enabled and ma_window_sec > 0.0:
@@ -450,7 +442,7 @@ class RealtimeRppgPipeline:
             Wn=[self.config.bvp_lowcut_hz, self.config.bvp_highcut_hz],
             btype="bandpass",
             output="sos",
-            fs=int(self.config.target_fs),
+            fs=self.config.target_fs,
         )
 
     def process(
@@ -482,11 +474,21 @@ class RealtimeRppgPipeline:
         # A frame is valid if face_detected is True and at least one RGB value is finite.
         rgb_present = ~np.isnan(rgb_active).all(axis=1)
         valid_mask = face_active & rgb_present
-        valid_frame_ratio = float(valid_mask.mean()) if len(valid_mask) > 0 else 0.0
         active_duration = (
             float(active_times[-1] - active_times[0])
             if len(active_times) > 1
             else 0.0
+        )
+
+        # Evaluate face detection ratio over the recent window_sec so recovery
+        # after a brief face dropout is not delayed by older frames in buffer_max_sec.
+        if self.config.window_sec > 0.0 and active_duration > self.config.window_sec:
+            win_start = active_times[-1] - self.config.window_sec
+            recent_valid_mask = valid_mask[active_times >= (win_start - 1e-9)]
+        else:
+            recent_valid_mask = valid_mask
+        valid_frame_ratio = (
+            float(recent_valid_mask.mean()) if len(recent_valid_mask) > 0 else 0.0
         )
 
         # Warmup check (< warmup_sec or too few samples)
@@ -507,7 +509,7 @@ class RealtimeRppgPipeline:
                 warning_code=warning,
             )
 
-        # Missing-face / NaN ratio gate (skip computation if > 10% missing)
+        # Missing-face / NaN ratio gate (skip computation if > 10% missing in window_sec)
         if valid_frame_ratio < (1.0 - self.config.max_nan_ratio):
             return RppgPipelineOutput(
                 ready=False,
@@ -516,11 +518,22 @@ class RealtimeRppgPipeline:
                 warning_code="LOW_FACE_DETECTION_RATE",
             )
 
+        # Estimate effective raw input FPS so the 1s spike rolling window matches
+        # actual capture cadence (~25fps) before 50Hz resampling.
+        dt_vals = np.diff(active_times)
+        positive_dt = dt_vals[dt_vals > 1e-6]
+        max_clean_fps = max(1, int(round(self.config.target_fs * 2.0)))
+        effective_fps = (
+            min(max_clean_fps, max(1, int(round(1.0 / float(np.median(positive_dt))))))
+            if len(positive_dt) > 0
+            else self.config.rgb_clean_fps
+        )
+
         # 1. Clean RGB outliers & spikes
         rgb_clean = clean_rgb_matrix(
             rgb_active,
             valid_mask,
-            fps=self.config.rgb_clean_fps,
+            fps=effective_fps,
             min_val=self.config.rgb_min_val,
             max_val=self.config.rgb_max_val,
             diff_threshold=self.config.rgb_diff_threshold,
