@@ -20,28 +20,28 @@
   --warn-ink: #92400e;
   --warn-bg: #fffbeb;
   --warn-border: #fde68a;
-  --font-display: "Yu Gothic", "YuGothic", "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, -apple-system, sans-serif;
-  --font-sans: "Yu Gothic", "YuGothic", "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --app-font-display: "Yu Gothic", "YuGothic", "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  --app-font-sans: "Yu Gothic", "YuGothic", "BIZ UDPGothic", "Hiragino Kaku Gothic ProN", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  --app-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @theme inline {
   --color-background: var(--surface-canvas);
   --color-foreground: var(--ink-primary);
-  --font-sans: var(--font-sans);
-  --font-serif: var(--font-display);
-  --font-mono: var(--font-mono);
+  --font-sans: var(--app-font-sans);
+  --font-serif: var(--app-font-display);
+  --font-mono: var(--app-font-mono);
 }
 
 body {
   background: var(--surface-canvas);
   color: var(--ink-primary);
-  font-family: var(--font-sans);
+  font-family: var(--app-font-sans);
   overflow-x: hidden;
 }
 
 .font-display {
-  font-family: var(--font-display);
+  font-family: var(--app-font-display);
 }
 
 ::-webkit-scrollbar {

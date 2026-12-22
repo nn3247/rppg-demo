@@ -50,6 +50,31 @@ class SessionConfig:
     bpm_ma_enabled: bool = True
     bpm_ma_center: bool = False
 
+    def __post_init__(self) -> None:
+        if self.warmup_sec <= 0.0:
+            raise ValueError("warmup_sec must be > 0")
+        if self.window_sec <= 0.0:
+            raise ValueError("window_sec must be > 0")
+        if self.buffer_max_sec < self.window_sec:
+            raise ValueError("buffer_max_sec must be >= window_sec")
+        if self.stride_sec <= 0.0:
+            raise ValueError("stride_sec must be > 0")
+        if self.target_fs <= 0.0:
+            raise ValueError("target_fs must be > 0")
+        if not (0.0 <= self.max_nan_ratio < 1.0):
+            raise ValueError("max_nan_ratio must be in [0.0, 1.0)")
+        if self.pause_timeout_sec <= 0.0:
+            raise ValueError("pause_timeout_sec must be > 0")
+        if self.pause_check_interval_sec <= 0.0:
+            raise ValueError("pause_check_interval_sec must be > 0")
+        nyquist = self.target_fs / 2.0
+        if not (0.0 < self.bvp_lowcut_hz < self.bvp_highcut_hz < nyquist):
+            raise ValueError(
+                "Must satisfy 0 < bvp_lowcut_hz < bvp_highcut_hz < target_fs / 2"
+            )
+        if self.bvp_filter_order < 1:
+            raise ValueError("bvp_filter_order must be >= 1")
+
 
 def _resolve_bpm_outputs(
     raw_bpm: float,

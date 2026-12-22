@@ -59,6 +59,11 @@ export function useWebcam(): UseWebcamResult {
             }
           });
       } else {
+        try {
+          video.pause();
+        } catch {
+          // ignore pause error
+        }
         video.srcObject = null;
       }
     }
@@ -85,6 +90,9 @@ export function useWebcam(): UseWebcamResult {
       if (!video) return false;
 
       const myEpoch = ++requestEpochRef.current;
+      if (isMountedRef.current) {
+        setError(null);
+      }
 
       try {
         let stream: MediaStream;

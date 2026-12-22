@@ -89,9 +89,14 @@ def create_app(
     application.state.config = cfg
     application.state.session_config = scfg
 
-    allowed_origins = cfg.get("cors", {}).get("allowed_origins") or [
+    raw_origins = cfg.get("cors", {}).get("allowed_origins") or [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+    ]
+    allowed_origins = [
+        o.strip().rstrip("/") if o.strip() != "*" else "*"
+        for o in raw_origins
+        if isinstance(o, str) and o.strip()
     ]
     allow_credentials = "*" not in allowed_origins
     application.add_middleware(
@@ -113,11 +118,13 @@ def create_app(
             window_sec=active_cfg.window_sec,
             buffer_max_sec=active_cfg.buffer_max_sec,
             stride_sec=active_cfg.stride_sec,
+            pause_timeout_sec=active_cfg.pause_timeout_sec,
         )
 
     @application.websocket("/ws/rppg")
     async def ws_rppg(websocket: WebSocket) -> None:
-        origin = websocket.headers.get("origin")
+        raw_origin = websocket.headers.get("origin")
+        origin = raw_origin.strip().rstrip("/") if raw_origin else None
         if (
             origin
             and allowed_origins
@@ -181,6 +188,7 @@ def create_app(
                     window_sec=active_cfg.window_sec,
                     warmup_sec=active_cfg.warmup_sec,
                     stride_sec=active_cfg.stride_sec,
+                    pause_timeout_sec=active_cfg.pause_timeout_sec,
                 ).model_dump()
             )
 

@@ -63,6 +63,27 @@ class RppgPipelineConfig:
     bpm_ma_enabled: bool = True
     bpm_ma_center: bool = False
 
+    def __post_init__(self) -> None:
+        if self.warmup_sec <= 0.0:
+            raise ValueError("warmup_sec must be > 0")
+        if self.window_sec <= 0.0:
+            raise ValueError("window_sec must be > 0")
+        if self.target_fs <= 0.0:
+            raise ValueError("target_fs must be > 0")
+        if not (0.0 <= self.max_nan_ratio < 1.0):
+            raise ValueError("max_nan_ratio must be in [0.0, 1.0)")
+        if self.pos_window_sec <= 0.0:
+            raise ValueError("pos_window_sec must be > 0")
+        nyquist = self.target_fs / 2.0
+        if not (0.0 < self.bvp_lowcut_hz < self.bvp_highcut_hz < nyquist):
+            raise ValueError(
+                "Must satisfy 0 < bvp_lowcut_hz < bvp_highcut_hz < target_fs / 2"
+            )
+        if self.bvp_filter_order < 1:
+            raise ValueError("bvp_filter_order must be >= 1")
+        if self.bpm_ma_window_sec < 0.0:
+            raise ValueError("bpm_ma_window_sec must be >= 0")
+
 
 @dataclass
 class RppgPipelineOutput:
@@ -313,8 +334,13 @@ def apply_bvp_bandpass(
     return filtered
 
 
-def calculate_snr(bvp_signal: np.ndarray, fs: float = 50.0) -> float:
-    """Compute Welch PSD Signal-to-Noise Ratio (dB) in the [0.75, 2.5] Hz band."""
+def calculate_snr(
+    bvp_signal: np.ndarray,
+    fs: float = 50.0,
+    lowcut: float = 0.75,
+    highcut: float = 2.5,
+) -> float:
+    """Compute Welch PSD Signal-to-Noise Ratio (dB) in the [lowcut, highcut] Hz band."""
     valid_data = _fill_1d_linear_edge(bvp_signal)
     if len(valid_data) < int(fs * 2) or not np.isfinite(valid_data).all():
         return -99.0
@@ -323,7 +349,7 @@ def calculate_snr(bvp_signal: np.ndarray, fs: float = 50.0) -> float:
         valid_data, fs=fs, nperseg=min(len(valid_data), int(fs * 10))
     )
 
-    pulse_band_mask = (freqs >= 0.75) & (freqs <= 2.5)
+    pulse_band_mask = (freqs >= lowcut) & (freqs <= highcut)
     if not np.any(pulse_band_mask) or float(np.sum(psd[pulse_band_mask])) == 0.0:
         return -99.0
 
@@ -341,10 +367,10 @@ def calculate_snr(bvp_signal: np.ndarray, fs: float = 50.0) -> float:
     p_signal = float(np.sum(psd[signal_mask]))
     p_noise = float(np.sum(psd[noise_mask]))
 
+    if p_signal <= 1e-12:
+        return -99.0
     if p_noise <= 1e-8:
         return 20.0
-    if p_signal <= 0.0:
-        return -99.0
 
     return float(10.0 * np.log10(p_signal / p_noise))
 
@@ -352,9 +378,14 @@ def calculate_snr(bvp_signal: np.ndarray, fs: float = 50.0) -> float:
 def select_best_roi_bvp(
     bvp_by_roi: dict[str, np.ndarray],
     fs: float = 50.0,
+    lowcut: float = 0.75,
+    highcut: float = 2.5,
 ) -> tuple[np.ndarray, str, float]:
     """Compare ROI SNRs and select ``both`` unless a single cheek beats it by >2.0 dB."""
-    snrs = {region: calculate_snr(sig, fs=fs) for region, sig in bvp_by_roi.items()}
+    snrs = {
+        region: calculate_snr(sig, fs=fs, lowcut=lowcut, highcut=highcut)
+        for region, sig in bvp_by_roi.items()
+    }
     snr_both = snrs.get("both", -99.0)
     snr_left = snrs.get("left", -99.0)
     snr_right = snrs.get("right", -99.0)
@@ -584,7 +615,10 @@ class RealtimeRppgPipeline:
 
         # 5. Select optimal ROI by SNR
         best_bvp, selected_roi, snr_db = select_best_roi_bvp(
-            bvp_by_roi, fs=self.config.target_fs
+            bvp_by_roi,
+            fs=self.config.target_fs,
+            lowcut=self.config.bvp_lowcut_hz,
+            highcut=self.config.bvp_highcut_hz,
         )
 
         # 6. Peak detection & smoothed BPM extraction

@@ -303,3 +303,55 @@ def test_rgb_value_rejects_nan_and_out_of_bounds() -> None:
         RGBValue(r=256.0, g=100.0, b=100.0)
     with pytest.raises(ValidationError):
         RGBValue(r=-1.0, g=100.0, b=100.0)
+
+
+def test_session_config_validates_invariants() -> None:
+    with pytest.raises(ValueError):
+        SessionConfig(window_sec=15.0, buffer_max_sec=10.0)
+    with pytest.raises(ValueError):
+        SessionConfig(bvp_lowcut_hz=2.5, bvp_highcut_hz=0.75)
+    with pytest.raises(ValueError):
+        SessionConfig(target_fs=4.0, bvp_lowcut_hz=0.75, bvp_highcut_hz=2.5)
+    with pytest.raises(ValueError):
+        SessionConfig(max_nan_ratio=1.0)
+
+
+def test_pipeline_config_validates_invariants() -> None:
+    from app.rppg_pipeline import RppgPipelineConfig
+
+    with pytest.raises(ValueError):
+        RppgPipelineConfig(pos_window_sec=0.0)
+    with pytest.raises(ValueError):
+        RppgPipelineConfig(bvp_lowcut_hz=3.0, bvp_highcut_hz=2.0)
+    with pytest.raises(ValueError):
+        RppgPipelineConfig(bpm_ma_window_sec=-1.0)
+
+
+def test_calculate_snr_respects_custom_band() -> None:
+    from app.rppg_pipeline import calculate_snr
+
+    rng = np.random.default_rng(123)
+    fs = 50.0
+    t = np.arange(int(fs * 10), dtype=np.float64) / fs
+    sig = np.sin(2.0 * np.pi * 3.0 * t) + 0.15 * rng.normal(size=len(t))
+    # 3.0 Hz peak is outside [0.75, 2.5] Hz, but dominant inside [2.5, 3.5] Hz
+    snr_default = calculate_snr(sig, fs=fs, lowcut=0.75, highcut=2.5)
+    snr_custom = calculate_snr(sig, fs=fs, lowcut=2.5, highcut=3.5)
+    assert snr_custom > snr_default + 10.0
+
+
+def test_frame_and_control_timestamps_reject_non_finite() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas import PauseMessage, PingMessage, ResumeMessage, RppgFramePayload
+
+    with pytest.raises(ValidationError):
+        RppgFramePayload(time=float("nan"))
+    with pytest.raises(ValidationError):
+        RppgFramePayload(client_perf_ms=float("inf"))
+    with pytest.raises(ValidationError):
+        PauseMessage(type="pause", timestamp_ms=float("nan"))
+    with pytest.raises(ValidationError):
+        ResumeMessage(type="resume", timestamp_ms=float("inf"))
+    with pytest.raises(ValidationError):
+        PingMessage(type="ping", timestamp_ms=float("-inf"))

@@ -32,6 +32,7 @@ export interface WsReadyMessage {
   window_sec: number;
   warmup_sec: number;
   stride_sec: number;
+  pause_timeout_sec?: number;
 }
 
 export interface WsStatusMessage {

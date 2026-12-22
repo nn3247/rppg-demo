@@ -48,13 +48,15 @@ class RppgFramePayload(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    time: Optional[float] = None
+    time: Optional[float] = Field(default=None, allow_inf_nan=False)
     client_epoch_ms: Optional[float] = Field(
         default=None,
+        allow_inf_nan=False,
         validation_alias=AliasChoices("client_epoch_ms", "clientEpochMs"),
     )
     client_perf_ms: Optional[float] = Field(
         default=None,
+        allow_inf_nan=False,
         validation_alias=AliasChoices("client_perf_ms", "clientPerfMs"),
     )
     face_detected: Optional[bool] = Field(
@@ -93,21 +95,21 @@ class PauseMessage(BaseModel):
     """Pause measurement when the client turns the camera off."""
 
     type: Literal["pause"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 class ResumeMessage(BaseModel):
     """Resume measurement within 5 minutes of pausing."""
 
     type: Literal["resume"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 class PingMessage(BaseModel):
     """Heartbeat ping from client."""
 
     type: Literal["ping"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 ClientMessage = Union[
@@ -129,6 +131,7 @@ class HealthResponse(BaseModel):
     window_sec: float = 10.0
     buffer_max_sec: float = 20.0
     stride_sec: float = 1.0
+    pause_timeout_sec: float = 300.0
 
 
 class ReadyMessage(BaseModel):
@@ -139,6 +142,7 @@ class ReadyMessage(BaseModel):
     window_sec: float = 10.0
     warmup_sec: float = 10.0
     stride_sec: float = 1.0
+    pause_timeout_sec: float = 300.0
 
 
 class StatusMessage(BaseModel):
