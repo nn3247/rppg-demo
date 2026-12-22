@@ -6,13 +6,19 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FaceLandmarker, FilesetResolver } from "@mediapipe/tasks-vision";
+
+const MEDIAPIPE_VISION_VERSION = "0.10.34";
+const MEDIAPIPE_WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VISION_VERSION}/wasm`;
+const FACE_LANDMARKER_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
 interface UseFaceLandmarkerResult {
   faceLandmarkerRef: React.RefObject<FaceLandmarker | null>;
   isReady: boolean;
   error: string | null;
+  retry: () => void;
 }
 
 let sharedLandmarker: FaceLandmarker | null = null;
@@ -31,16 +37,14 @@ async function acquireFaceLandmarker(): Promise<FaceLandmarker> {
   if (!sharedInitPromise) {
     sharedInitPromise = (async () => {
       const filesetResolver = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.34/wasm"
+        MEDIAPIPE_WASM_URL
       );
-      const modelAssetPath =
-        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
       let landmarker: FaceLandmarker;
       // GPU delegate を優先し、非対応環境では CPU へ自動フォールバックする
       try {
         landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
           baseOptions: {
-            modelAssetPath,
+            modelAssetPath: FACE_LANDMARKER_MODEL_URL,
             delegate: "GPU",
           },
           outputFaceBlendshapes: false,
@@ -55,7 +59,7 @@ async function acquireFaceLandmarker(): Promise<FaceLandmarker> {
         );
         landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
           baseOptions: {
-            modelAssetPath,
+            modelAssetPath: FACE_LANDMARKER_MODEL_URL,
             delegate: "CPU",
           },
           outputFaceBlendshapes: false,
@@ -98,6 +102,12 @@ export function useFaceLandmarker(): UseFaceLandmarkerResult {
   const faceLandmarkerRef = useRef<FaceLandmarker | null>(sharedLandmarker);
   const [isReady, setIsReady] = useState<boolean>(sharedLandmarker !== null);
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const retry = useCallback(() => {
+    setError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,6 +123,7 @@ export function useFaceLandmarker(): UseFaceLandmarkerResult {
       .catch((err: unknown) => {
         console.error("[MediaPipe] 初期化エラー:", err);
         if (!cancelled) {
+          setIsReady(false);
           setError("MediaPipeモデルの読み込みに失敗しました");
         }
       });
@@ -123,7 +134,7 @@ export function useFaceLandmarker(): UseFaceLandmarkerResult {
       faceLandmarkerRef.current = null;
       releaseFaceLandmarker();
     };
-  }, []);
+  }, [attempt]);
 
-  return { faceLandmarkerRef, isReady, error };
+  return { faceLandmarkerRef, isReady, error, retry };
 }

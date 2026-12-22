@@ -82,9 +82,17 @@ if [ ! -x "$VENV_PYTHON" ]; then
   fi
 fi
 
-if ! "$VENV_PYTHON" -c "import uvicorn, fastapi, neurokit2" >/dev/null 2>&1; then
+REQ_HASH_FILE="$VENV_DIR/.requirements.sha256"
+CURRENT_REQ_HASH="$("$VENV_PYTHON" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$BACKEND_DIR/requirements.txt")"
+INSTALLED_REQ_HASH=""
+if [ -f "$REQ_HASH_FILE" ]; then
+  INSTALLED_REQ_HASH="$(cat "$REQ_HASH_FILE" 2>/dev/null || true)"
+fi
+
+if [ "$CURRENT_REQ_HASH" != "$INSTALLED_REQ_HASH" ] || ! "$VENV_PYTHON" -c "import uvicorn, fastapi, neurokit2" >/dev/null 2>&1; then
   echo "[1/4] Installing backend Python dependencies ..."
   "$VENV_PYTHON" -m pip install -r "$BACKEND_DIR/requirements.txt"
+  printf '%s\n' "$CURRENT_REQ_HASH" > "$REQ_HASH_FILE"
 else
   echo "[1/4] Backend environment is ready."
 fi
@@ -96,9 +104,23 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
+FE_MANIFEST="$FRONTEND_DIR/package.json"
+if [ -f "$FRONTEND_DIR/package-lock.json" ]; then
+  FE_MANIFEST="$FRONTEND_DIR/package-lock.json"
+fi
+FE_HASH_FILE="$FRONTEND_DIR/node_modules/.deps.sha256"
+CURRENT_FE_HASH="$("$VENV_PYTHON" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$FE_MANIFEST")"
+INSTALLED_FE_HASH=""
+if [ -f "$FE_HASH_FILE" ]; then
+  INSTALLED_FE_HASH="$(cat "$FE_HASH_FILE" 2>/dev/null || true)"
+fi
+
+if [ ! -d "$FRONTEND_DIR/node_modules" ] || [ "$CURRENT_FE_HASH" != "$INSTALLED_FE_HASH" ]; then
   echo "[2/4] Installing frontend npm dependencies ..."
   (cd "$FRONTEND_DIR" && npm install)
+  if [ -d "$FRONTEND_DIR/node_modules" ]; then
+    printf '%s\n' "$CURRENT_FE_HASH" > "$FE_HASH_FILE"
+  fi
 else
   echo "[2/4] Frontend dependencies are ready."
 fi
@@ -123,20 +145,34 @@ else
   STARTED_PIDS+=("$!")
 fi
 
+BACKEND_READY=0
+FRONTEND_READY=0
+
 echo "       Waiting for Backend to respond ..."
-wait_url "$BACKEND_HEALTH_URL" 30 "Backend 8080" || true
+if wait_url "$BACKEND_HEALTH_URL" 30 "Backend 8080"; then
+  BACKEND_READY=1
+fi
 
 echo "       Waiting for Frontend to respond ..."
-wait_url "$FRONTEND_URL" 45 "Frontend 3000" || true
+if wait_url "$FRONTEND_URL" 45 "Frontend 3000"; then
+  FRONTEND_READY=1
+fi
 
 # --- [4/4] Open browser ---
-echo "[4/4] Opening $FRONTEND_URL ..."
-if [ "$(uname -s)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
-  open "$FRONTEND_URL" >/dev/null 2>&1 || true
-elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "$FRONTEND_URL" >/dev/null 2>&1 || true
+if [ "$FRONTEND_READY" -eq 1 ]; then
+  if [ "$BACKEND_READY" -ne 1 ]; then
+    echo "[WARN] Backend did not respond yet; opening $FRONTEND_URL anyway (UI will auto-retry /health)." >&2
+  fi
+  echo "[4/4] Opening $FRONTEND_URL ..."
+  if [ "$(uname -s)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
+    open "$FRONTEND_URL" >/dev/null 2>&1 || true
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$FRONTEND_URL" >/dev/null 2>&1 || true
+  else
+    echo "       Headless environment detected. Open $FRONTEND_URL in your browser."
+  fi
 else
-  echo "       Headless environment detected. Open $FRONTEND_URL in your browser."
+  echo "[WARN] Skipping browser launch because Frontend did not respond in time." >&2
 fi
 
 if [ "${#STARTED_PIDS[@]}" -eq 0 ]; then

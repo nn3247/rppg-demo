@@ -51,6 +51,19 @@ def test_health_endpoint() -> None:
     assert body["window_sec"] == 10.0
     assert body["buffer_max_sec"] == 20.0
     assert body["stride_sec"] == 1.0
+    assert body["pause_timeout_sec"] == 300.0
+
+
+def test_ws_origin_trailing_slash_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://localhost:3000/")
+    app = create_app()
+    client = TestClient(app)
+    with client.websocket_connect(
+        "/ws/rppg", headers={"origin": "http://localhost:3000"}
+    ) as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        assert ready["pause_timeout_sec"] == 300.0
 
 
 def test_ws_origin_rejected() -> None:
@@ -75,6 +88,7 @@ def test_ws_rppg_warmup_then_result_and_ping_pause_resume() -> None:
         assert ready["type"] == "ready"
         assert ready["warmup_sec"] == 10.0
         assert ready["stride_sec"] == 1.0
+        assert ready["pause_timeout_sec"] == 300.0
 
         # Heartbeat ping / pong
         ws.send_json({"type": "ping", "timestamp_ms": 123456})

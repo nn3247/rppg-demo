@@ -54,9 +54,9 @@ export function formatElapsedMmSs(sec: number): string {
   return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
 }
 
-/** SVG マウス移動イベントから時間軸上で直近のデータ点インデックスを解決する */
+/** SVG ポインタ移動イベントから時間軸上で直近のデータ点インデックスを解決する */
 export function resolveHoverIndexByTime(
-  e: React.MouseEvent<SVGSVGElement>,
+  e: Pick<React.MouseEvent<SVGSVGElement>, "clientX" | "currentTarget">,
   svgWidth: number,
   padLeft: number,
   innerWidth: number,
