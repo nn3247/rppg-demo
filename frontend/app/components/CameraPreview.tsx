@@ -6,6 +6,7 @@
 "use client";
 
 import React from "react";
+import type { ConnectingStage } from "../hooks/useRppgSession";
 import type { SessionPhase } from "../types";
 import { formatElapsedMmSs } from "./charts/chartUtils";
 
@@ -13,7 +14,10 @@ interface CameraPreviewProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   phase: SessionPhase;
+  connectingStage?: ConnectingStage;
   isModelReady: boolean;
+  modelError?: string | null;
+  onRetryModel?: () => void;
   isCameraPaused: boolean;
   pauseRemainingSec: number;
   isFaceDetected: boolean;
@@ -22,6 +26,8 @@ interface CameraPreviewProps {
   cameraError: string | null;
   serverWarning: string | null;
   errorMessage: string | null;
+  canRetryBackend?: boolean;
+  onRetryBackend?: () => void;
   onStartFresh: () => void;
   onPauseStop: () => void;
   onResume: () => void;
@@ -31,7 +37,10 @@ export default function CameraPreview({
   videoRef,
   canvasRef,
   phase,
+  connectingStage = null,
   isModelReady,
+  modelError = null,
+  onRetryModel,
   isCameraPaused,
   pauseRemainingSec,
   isFaceDetected,
@@ -40,6 +49,8 @@ export default function CameraPreview({
   cameraError,
   serverWarning,
   errorMessage,
+  canRetryBackend = false,
+  onRetryBackend,
   onStartFresh,
   onPauseStop,
   onResume,
@@ -128,23 +139,24 @@ export default function CameraPreview({
           {!isRunning && !isPaused && (
             <div className="absolute inset-2 flex flex-col items-center justify-center rounded-[3px] bg-[#F7F6F2] border border-dashed border-[#C7C3B9] text-center px-4 py-3">
               <p className="text-sm font-semibold text-[#18181B]">
-                下の「カメラ起動・測定開始」から計測できます
-              </p>
-              <p className="text-[11px] text-[#57534E] mt-1.5 max-w-[440px] leading-relaxed">
-                頬領域の平均RGBのみ送信し、生映像は保存されません。
+                下の「カメラ起動・測定開始」から計測を開始できます
               </p>
             </div>
           )}
 
-          {/* Connecting overlay */}
+          {/* Connecting overlay (camera startup vs WebSocket connection) */}
           {phase === "connecting" && (
             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-[#18181B]/85 p-4 text-center">
               <div className="w-5 h-5 border-2 border-[#2DD4BF] border-t-transparent rounded-full animate-spin" />
               <p className="text-xs font-semibold text-white">
-                サーバーへ接続しています...
+                {connectingStage === "camera"
+                  ? "カメラを起動しています..."
+                  : "サーバーへ接続しています..."}
               </p>
               <p className="text-[11px] text-[#E4E2DC]">
-                接続完了後、{warmupRequiredSec.toFixed(0)}秒間のウォームアップを開始します
+                {connectingStage === "camera"
+                  ? "カメラ権限の確認が表示された場合は許可してください"
+                  : `接続完了後、${warmupRequiredSec.toFixed(0)}秒間のウォームアップを開始します`}
               </p>
             </div>
           )}
@@ -163,7 +175,7 @@ export default function CameraPreview({
             </div>
           )}
 
-          {/* Warmup progress overlay (0-10s) */}
+          {/* Warmup progress overlay */}
           {phase === "warmup" && (
             <div className="absolute bottom-2 left-2 right-2 z-20 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] px-2.5 py-1.5">
               <div className="flex items-center justify-between text-[11px] text-[#18181B] mb-1">
@@ -202,14 +214,24 @@ export default function CameraPreview({
         <div className="shrink-0 bg-[#FFFFFF] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E2DC]">
           <div className="flex flex-wrap items-center gap-3">
             {!isRunning && !isPaused && (
-              <button
-                type="button"
-                onClick={onStartFresh}
-                disabled={!isModelReady}
-                className="min-h-[44px] lg:min-h-[30px] lg:h-[30px] px-4 rounded-[4px] text-[12px] font-medium bg-[#0F766E] hover:bg-[#115E59] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
-              >
-                {isModelReady ? "カメラ起動・測定開始" : "MediaPipe準備中..."}
-              </button>
+              modelError && !isModelReady && onRetryModel ? (
+                <button
+                  type="button"
+                  onClick={onRetryModel}
+                  className="min-h-[44px] lg:min-h-[30px] lg:h-[30px] px-4 rounded-[4px] text-[12px] font-medium bg-[#0F766E] hover:bg-[#115E59] text-white transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+                >
+                  MediaPipeを再読込
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onStartFresh}
+                  disabled={!isModelReady}
+                  className="min-h-[44px] lg:min-h-[30px] lg:h-[30px] px-4 rounded-[4px] text-[12px] font-medium bg-[#0F766E] hover:bg-[#115E59] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+                >
+                  {isModelReady ? "カメラ起動・測定開始" : "MediaPipe準備中..."}
+                </button>
+              )
             )}
 
             {isRunning && (
@@ -243,12 +265,22 @@ export default function CameraPreview({
             )}
           </div>
 
-          <span className="text-[11px] font-mono tabular-nums text-[#57534E]">
+          <span
+            className={`text-[11px] font-mono tabular-nums ${
+              phase === "error" || (modelError && !isModelReady)
+                ? "text-[#B91C1C]"
+                : "text-[#57534E]"
+            }`}
+          >
             {isPaused
               ? `保持残り ${formatElapsedMmSs(pauseRemainingSec)}`
-              : isRunning
-                ? "WS 接続中"
-                : "待機中"}
+              : phase === "connecting" && connectingStage === "camera"
+                ? "カメラ起動中"
+                : isRunning
+                  ? "WS 接続中"
+                  : phase === "error" || (modelError && !isModelReady)
+                    ? "エラー（再試行可）"
+                    : "待機中"}
           </span>
         </div>
       </div>
@@ -258,7 +290,7 @@ export default function CameraPreview({
         const bannerText = errorMessage || cameraError || serverWarning;
         return (
           <div
-            className={`shrink-0 rounded-[4px] border px-2.5 py-1.5 text-[11px] break-words ${
+            className={`shrink-0 rounded-[4px] border px-2.5 py-1.5 text-[11px] break-words flex flex-wrap items-center justify-between gap-2 ${
               isErrorBanner
                 ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
                 : "border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]"
@@ -266,7 +298,25 @@ export default function CameraPreview({
             role={isErrorBanner ? "alert" : "status"}
             aria-live={isErrorBanner ? "assertive" : "polite"}
           >
-            {bannerText}
+            <span>{bannerText}</span>
+            {isErrorBanner && modelError && !isModelReady && onRetryModel && (
+              <button
+                type="button"
+                onClick={onRetryModel}
+                className="shrink-0 font-medium underline underline-offset-2 text-[#B91C1C] hover:text-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
+              >
+                再読込
+              </button>
+            )}
+            {!isErrorBanner && canRetryBackend && onRetryBackend && (
+              <button
+                type="button"
+                onClick={onRetryBackend}
+                className="shrink-0 font-medium underline underline-offset-2 text-[#92400E] hover:text-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
+              >
+                再確認
+              </button>
+            )}
           </div>
         );
       })()}

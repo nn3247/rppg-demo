@@ -1,13 +1,13 @@
-# rPPG リアルタイム心拍数デモ (`rppg_demo`)
+# rPPG リアルタイム心拍数デモ (`rppg-demo`)
 
 Webカメラ映像から MediaPipe FaceLandmarker を使って頬領域（ROI）の RGB 平均値を 25fps で抽出し、FastAPI バックエンドへ WebSocket（`/ws/rppg`）送信することで、**10秒ウォームアップ後に 1秒ごとに心拍数（BPM）および rPPG 信号品質（SNR dB）をリアルタイム表示する独立デモシステム**です。
 
-本ディレクトリ単体で別リポジトリへ切り出してビルド・実行できるよう、外部ディレクトリへの参照を持たない自己完結構成になっています。
+本リポジトリ単体でビルド・実行できる自己完結構成になっています。
 
 ## ディレクトリ構成
 
 ```text
-rppg_demo/
+rppg-demo/
 ├── .gitignore
 ├── README.md
 ├── start_demo.bat        # Windows 用ワンクリック起動バッチ (BE/FE 自動起動 + ブラウザ表示)
@@ -93,3 +93,21 @@ npm run dev
 ```
 
 起動後、ブラウザで `http://localhost:3000` を開いて測定を開始します。
+
+## 環境変数設定（任意）
+
+デフォルトの接続先（`http://localhost:8080` / `ws://localhost:8080/ws/rppg`）を変更する場合は、`frontend/.env.example` をコピーして `frontend/.env.local` を作成してください。
+
+```bash
+cp frontend/.env.example frontend/.env.local
+```
+
+## テスト・静的検証
+
+```bash
+# バックエンド単体・結合テスト
+cd backend && pytest -v
+
+# フロントエンド単体テスト・型チェック・Lint・ビルド
+cd frontend && npm test && npx tsc --noEmit && npm run lint && npm run build
+```

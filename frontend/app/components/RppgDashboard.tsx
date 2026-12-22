@@ -21,6 +21,7 @@ export default function RppgDashboard() {
     faceLandmarkerRef,
     isReady: isModelReady,
     error: modelError,
+    retry: retryModel,
   } = useFaceLandmarker();
   const {
     videoRef,
@@ -31,6 +32,7 @@ export default function RppgDashboard() {
 
   const {
     phase,
+    connectingStage,
     isCameraPaused,
     pauseRemainingSec,
     isFaceDetected,
@@ -60,10 +62,23 @@ export default function RppgDashboard() {
     }
   }, [backendWarmupState, warmupBackend]);
 
+  // バックエンド起動が遅れた場合でもリロードなしで復帰できるよう、待機中の /health 失敗時は自動再試行する
+  useEffect(() => {
+    if (phase !== "idle" || backendWarmupState !== "error") {
+      return;
+    }
+    const timer = setInterval(() => {
+      void warmupBackend();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [backendWarmupState, phase, warmupBackend]);
+
   const elapsedSec = latestResult?.time ?? warmupElapsedSec;
+  const isBackendUnreachable =
+    phase === "idle" && backendWarmupState === "error";
   const effectiveWarning =
     serverWarning ??
-    (phase === "idle" && backendWarmupState === "error"
+    (isBackendUnreachable
       ? "バックエンドサーバー（/health）に接続できません。サーバーが起動しているか確認してください。"
       : null);
 
@@ -71,6 +86,7 @@ export default function RppgDashboard() {
     <div className="min-h-screen lg:h-dvh lg:max-h-dvh lg:overflow-hidden flex flex-col bg-[#F7F6F2] text-[#18181B] overflow-x-hidden">
       <HeaderBar
         phase={phase}
+        connectingStage={connectingStage}
         isCameraPaused={isCameraPaused}
         pauseRemainingSec={pauseRemainingSec}
         isFaceDetected={isFaceDetected}
@@ -85,7 +101,10 @@ export default function RppgDashboard() {
             videoRef={videoRef}
             canvasRef={canvasRef}
             phase={phase}
+            connectingStage={connectingStage}
             isModelReady={isModelReady}
+            modelError={modelError}
+            onRetryModel={retryModel}
             isCameraPaused={isCameraPaused}
             pauseRemainingSec={pauseRemainingSec}
             isFaceDetected={isFaceDetected}
@@ -94,13 +113,14 @@ export default function RppgDashboard() {
             cameraError={modelError ?? cameraError}
             serverWarning={effectiveWarning}
             errorMessage={errorMessage}
+            canRetryBackend={isBackendUnreachable}
+            onRetryBackend={() => void warmupBackend()}
             onStartFresh={() => void startSession()}
             onPauseStop={pauseSession}
             onResume={() => void resumeSession()}
           />
 
-          <div className="shrink-0 border-t border-[#E4E2DC] pt-1.5 text-[11px] leading-tight text-[#57534E] flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
-            <span>映像は端末内でのみ処理され、保存されません。</span>
+          <div className="shrink-0 border-t border-[#E4E2DC] pt-1.5 text-[11px] leading-tight text-[#57534E]">
             <span>心拍数はカメラ映像からの推定値であり、医療目的には使用できません。</span>
           </div>
         </section>
@@ -111,6 +131,7 @@ export default function RppgDashboard() {
             data={chartHistory}
             latestBpm={latestResult?.bpm ?? null}
             latestSnrDb={latestResult?.details.snr_db ?? null}
+            warmupRequiredSec={warmupRequiredSec}
           />
         </section>
       </main>

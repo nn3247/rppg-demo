@@ -1,4 +1,4 @@
-# rPPG リアルタイム心拍数デモシステム タスク・未決定事項 (`docs/demo/task.md`)
+# rPPG リアルタイム心拍数デモシステム タスク・未決定事項 (`docs/requirement/task.md`)
 
 本ドキュメントは、[`overview.md`](./overview.md)・[`frontend.md`](./frontend.md)・[`backend.md`](./backend.md) に基づく決定事項、残存する検証・調整事項、および実装・検証の全体フローを管理する。
 
@@ -8,15 +8,15 @@
 
 | 項目 | 確定内容 |
 | :--- | :--- |
-| **配置ディレクトリ・独立性** | リポジトリ直下に **`rppg_demo/`**（`rppg_demo/frontend`, `rppg_demo/backend`）を新設。将来的に別リポジトリへそのまま設置できるよう、**`preprocess/` や `inference_system/` への外部参照を持たない完全自己完結構成**とし、`rppg_demo/.gitignore`・`rppg_demo/README.md`・自己完結した `rppg_demo/backend/requirements.txt` を配置する |
-| **ローカル Python 環境・CDN** | 本ワークスペース内での検証・起動にはリポジトリルートの既存 `.venv` を使用（別リポジトリ用に `requirements.txt` を独立配置）。MediaPipe WASM / モデルは `inference_system` 同様に CDN から取得する |
+| **配置ディレクトリ・独立性** | 単体リポジトリ **`rppg-demo`**（`frontend/`, `backend/`）として完全自己完結構成を採用。`.gitignore`・`README.md`・`start_demo.sh`・`start_demo.bat`・自己完結した `backend/requirements.txt` を配置する |
+| **ローカル Python 環境・CDN** | `backend/.venv`（または任意仮想環境）に `backend/requirements.txt` を導入して実行。MediaPipe WASM / モデルは CDN から取得する |
 | **ベース技術スタック** | FE: Next.js / React / TypeScript / Tailwind CSS、BE: FastAPI / Python（`inference_system` から必要部をコピー・削ぎ落として独立） |
-| **対象環境・デフォルトポート** | **ローカル開発環境（`localhost`）専用**。デフォルトポートは **FE: `3000`, BE: `8080`** のまま維持（クラウドデプロイ・認証・利用規約画面は不要） |
+| **対象環境・デフォルトポート** | **ローカル開発環境（`localhost`）専用**。デフォルトポートは **FE: `3000`, BE: `8080`** のまま維持（クラウドデプロイ・認証は不要） |
 | **WS エンドポイント・メッセージ型** | rPPG 専用デモとして **`/ws/rppg`**、結果メッセージ型を **`type: "rppg_result"`** へリネーム |
 | **RGB 抽出方法** | MediaPipe `FaceLandmarker` を使用し、頬12点 ROI（`leftCheek` / `rightCheek` / `bothCheeks`）の 20×20px 平均 RGB のみ抽出・送信（ランドマーク座標送信・5秒キャリブレーションは不要） |
 | **計測サイクル** | **10秒ウォームアップ** → **1秒ごと（`stride_sec = 1.0`）** に BPM・SNR をリアルタイム更新 |
 | **バッファ保持長** | 初期推奨値 **`20.0s`**（10秒窓＋10秒マージン）。実機検証時に **`15.0s〜20.0s`** の範囲で追従性と安定性を比較して最終値を確定 |
-| **BE 実行方式・コード効率化** | ローカル単一ユーザー向けのため **`asyncio.to_thread` のみ** を使用（`ProcessPoolExecutor` 廃止）。`preprocess/` の数理ロジックを `rppg_demo/backend` へ自己完結移植し、DataFrame 中間コピーや不要なランドマーク展開を排して効率化する |
+| **BE 実行方式・コード効率化** | ローカル単一ユーザー向けのため **`asyncio.to_thread` のみ** を使用（`ProcessPoolExecutor` 廃止）。`preprocess/` の数理ロジックを `backend/` へ自己完結移植し、DataFrame 中間コピーや不要なランドマーク展開を排して効率化する |
 | **操作・状態維持** | `pause` / `resume`（カメラ OFF 時も最大 300秒間 WS・バッファを維持）を継続採用。CSV エクスポート機能は不要 |
 | **FE 右カラム表示構成** | 1枚の統合カード内に **心拍数（BPM）の大きい数値表示・心拍数時系列グラフ（45〜150 BPM / 直近 120秒）・小さめの SNR 表示** を配置（採用 ROI・処理時間 ms 等の細かな表示は省略） |
 | **除外機能** | 視覚特徴量（EAR / HeadPose / Gaze）、ML 推論（TS2Vec / PLS / RF / XGB / LogReg）、集中度スコア、Decision Maker、アシスト機能、HRV（45秒窓） |
@@ -37,14 +37,14 @@
 
 ```mermaid
 flowchart TD
-    P1["Phase 1: rppg_demo 雛形作成 & 独立構成整備<br/>(FE/BE コピー・不要依存/認証/推論削除)"] --> P2["Phase 2: バックエンド実装 & 単体テスト<br/>(/ws/rppg・自己完結 rPPG 移植/効率化・asyncio.to_thread)"]
+    P1["Phase 1: rppg-demo 雛形作成 & 独立構成整備<br/>(FE/BE コピー・不要依存/認証/推論削除)"] --> P2["Phase 2: バックエンド実装 & 単体テスト<br/>(/ws/rppg・自己完結 rPPG 移植/効率化・asyncio.to_thread)"]
     P2 --> P3["Phase 3: フロントエンド実装<br/>(MediaPipe頬RGB抽出・統合心拍数カード・WS連携)"]
     P3 --> P4["Phase 4: ローカル結合・実機チューニング<br/>(10sウォームアップ・15〜20sバッファ比較・E2E確認)"]
 ```
 
-### Phase 1: `rppg_demo/` 雛形作成 & 独立構成整備
-- [x] リポジトリ直下に `rppg_demo/frontend` および `rppg_demo/backend` を作成し、別リポジトリ運用向けの `rppg_demo/.gitignore` および `rppg_demo/README.md` を配置する。
-- [x] `inference_system/` から必要な骨格ファイルをコピーし、不要機能（Firebase Auth、QR/パスワード認証、利用規約画面、`landmarks.ts`、視覚系チャート、CSV 出力、ML モデル/`predictor.py`、`ProcessPoolExecutor`）を削除する。
+### Phase 1: `rppg-demo` 雛形作成 & 独立構成整備
+- [x] `frontend/` および `backend/` を作成し、`.gitignore` および `README.md` を配置する。
+- [x] 必要な骨格ファイルをコピーし、不要機能（Firebase Auth、QR/パスワード認証、`landmarks.ts`、視覚系チャート、CSV 出力、ML モデル/`predictor.py`、`ProcessPoolExecutor`）を削除する。
 - [x] `rppg_demo/` 内から外部ディレクトリ（`preprocess/`, `inference_system/`, `learning/`）への参照が存在しないことを確認する（別リポジトリ切り出し可能状態にする）。
 
 ### Phase 2: バックエンド実装 & 単体テスト（[`backend.md`](./backend.md) 準拠）

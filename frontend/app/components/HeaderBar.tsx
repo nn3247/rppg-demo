@@ -6,11 +6,13 @@
 "use client";
 
 import React from "react";
+import type { ConnectingStage } from "../hooks/useRppgSession";
 import type { SessionPhase } from "../types";
 import { formatElapsedMmSs } from "./charts/chartUtils";
 
 interface HeaderBarProps {
   phase: SessionPhase;
+  connectingStage?: ConnectingStage;
   isCameraPaused: boolean;
   pauseRemainingSec: number;
   isFaceDetected: boolean;
@@ -58,13 +60,18 @@ const PHASE_INDICATOR: Record<
 
 export default function HeaderBar({
   phase,
+  connectingStage = null,
   isCameraPaused,
   pauseRemainingSec,
   isFaceDetected,
   validFrameRatio,
   elapsedSec,
 }: HeaderBarProps) {
-  const indicator = PHASE_INDICATOR[phase];
+  const baseIndicator = PHASE_INDICATOR[phase];
+  const indicator =
+    phase === "connecting" && connectingStage === "camera"
+      ? { ...baseIndicator, text: "カメラ起動中" }
+      : baseIndicator;
   const isStreaming = phase === "warmup" || phase === "measuring";
   const isMeasuring = phase === "measuring";
   const isFaceMissing = isStreaming && !isCameraPaused && !isFaceDetected;
@@ -86,10 +93,10 @@ export default function HeaderBar({
 
   return (
     <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E4E2DC] px-3 sm:px-5 py-2 z-40 text-[#18181B]">
-      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         {/* Left: Brand Title & Real State Indicator */}
-        <div className="flex flex-wrap items-center gap-3.5">
-          <h1 className="font-display text-[16px] sm:text-[17px] font-bold tracking-tight text-[#18181B] whitespace-nowrap">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5">
+          <h1 className="font-display text-[15px] sm:text-[17px] font-bold tracking-tight text-[#18181B] whitespace-nowrap">
             rPPG 心拍数リアルタイムデモ
           </h1>
 
@@ -114,7 +121,7 @@ export default function HeaderBar({
           className="inline-flex items-center border border-[#E4E2DC] rounded-[4px] bg-[#FFFFFF] divide-x divide-[#E4E2DC]"
           aria-label="計測ステータス"
         >
-          <div className="hidden sm:inline-flex px-2.5 py-1 items-baseline gap-1.5 whitespace-nowrap">
+          <div className="inline-flex px-2 sm:px-2.5 py-1 items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-[11px] text-[#57534E]">顔検出</span>
             <span
               className={`text-xs font-medium tabular-nums ${faceValueClass}`}
@@ -123,7 +130,7 @@ export default function HeaderBar({
             </span>
           </div>
 
-          <div className="px-2.5 py-1 inline-flex items-baseline gap-1.5 whitespace-nowrap">
+          <div className="px-2 sm:px-2.5 py-1 inline-flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-[11px] text-[#57534E]">経過</span>
             <span className="text-xs font-medium font-mono tabular-nums text-[#18181B]">
               {formatElapsedMmSs(elapsedSec)}

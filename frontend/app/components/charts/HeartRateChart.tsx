@@ -18,6 +18,7 @@ interface HeartRateChartProps {
   data: ChartPoint[];
   latestBpm: number | null;
   latestSnrDb: number | null;
+  warmupRequiredSec?: number;
 }
 
 const PAD = { top: 14, right: 16, bottom: 22, left: 36 };
@@ -58,6 +59,7 @@ export default function HeartRateChart({
   data,
   latestBpm,
   latestSnrDb,
+  warmupRequiredSec = 10,
 }: HeartRateChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -148,10 +150,10 @@ export default function HeartRateChart({
           width="100%"
           height="100%"
           viewBox={`0 0 ${width} ${height}`}
-          className="absolute inset-0 block w-full h-full select-none"
+          className="absolute inset-0 block w-full h-full select-none touch-none"
           role="img"
           aria-label="心拍数の時系列グラフ"
-          onMouseMove={(e) =>
+          onPointerDown={(e) =>
             setHoverIdx(
               resolveHoverIndexByTime(
                 e,
@@ -164,7 +166,21 @@ export default function HeartRateChart({
               )
             )
           }
-          onMouseLeave={() => setHoverIdx(null)}
+          onPointerMove={(e) =>
+            setHoverIdx(
+              resolveHoverIndexByTime(
+                e,
+                width,
+                PAD.left,
+                innerW,
+                data,
+                xMin,
+                xMax
+              )
+            )
+          }
+          onPointerLeave={() => setHoverIdx(null)}
+          onPointerCancel={() => setHoverIdx(null)}
         >
           {Y_TICKS.map((tick) => {
             const y = toY(tick);
@@ -298,11 +314,11 @@ export default function HeartRateChart({
         )}
 
         {!hasAnyValid && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-10 text-center">
             <span className="text-[12px] text-[#57534E]">
               {data.length > 0
                 ? "rPPG 信号不良 / 計測待機中..."
-                : "10秒間のウォームアップ完了後に心拍数を表示します"}
+                : `${warmupRequiredSec.toFixed(0)}秒間のウォームアップ完了後に心拍数を表示します`}
             </span>
           </div>
         )}
